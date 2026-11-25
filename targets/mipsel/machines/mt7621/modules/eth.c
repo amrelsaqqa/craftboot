@@ -403,7 +403,7 @@ static void mt7621_eth_write(void *opaque, hwaddr addr, uint64_t val64,
         }
         s->eth_regs[off >> 2] = val;
         if (val & (1u << 31)) {
-            if (!s->eth_linux) {
+            if (!s->eth_linux && getenv("MT7621_ETHLOG")) {
                 fprintf(stderr, "mt7621: eth: kernel driver took the MAC "
                         "over (RX_2B_OFFSET, glo=%08x, boot ring %08x)\n",
                         (uint32_t)val, s->bl_rx_base);
@@ -492,9 +492,11 @@ static void mt7621_eth_write(void *opaque, hwaddr addr, uint64_t val64,
              */
             if (oldmask == 0 && val != 0 &&
                 (s->eth_regs[ETH_PDMA_INT_STATUS / 4] != 0)) {
-                fprintf(stderr, "mt7621: eth: discarded firmware interrupt "
-                        "status %08x at driver unmask\n",
-                        s->eth_regs[ETH_PDMA_INT_STATUS / 4]);
+                if (getenv("MT7621_ETHLOG")) {
+                    fprintf(stderr, "mt7621: eth: discarded firmware interrupt "
+                            "status %08x at driver unmask\n",
+                            s->eth_regs[ETH_PDMA_INT_STATUS / 4]);
+                }
                 s->eth_regs[ETH_PDMA_INT_STATUS / 4] = 0;
             }
             if (getenv("MT7621_TXDBG")) {
@@ -765,7 +767,8 @@ static void mt7621_eth_pdma_tx(MT7621State *s, unsigned q)
                 if (getenv("MT7621_NILOG")) {
                     tx_boot = tx_kernel = 64;
                 }
-                if (s->handoff_done ? tx_kernel > 0 : tx_boot > 0) {
+                if ((getenv("MT7621_ETHLOG") || getenv("MT7621_NILOG")) &&
+                    (s->handoff_done ? tx_kernel > 0 : tx_boot > 0)) {
                     if (s->handoff_done) {
                         tx_kernel--;
                     } else {
@@ -1177,7 +1180,7 @@ static void mt7621_eth_rx(MT7621State *s, const uint8_t *buf, size_t len)
         if (s->handoff_done && s->bl_rx_base && b == s->bl_rx_base) {
             static int sbudget = 8;
 
-            if (sbudget-- > 0) {
+            if (getenv("MT7621_ETHLOG") && sbudget-- > 0) {
                 fprintf(stderr, "mt7621: eth: refusing frames into the "
                         "pre-hand-off RX ring %08x (kernel has not armed its "
                         "own ring yet)\n", b);

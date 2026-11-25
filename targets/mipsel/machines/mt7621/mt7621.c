@@ -538,9 +538,11 @@ static void mt7621_poweroff_poll(void *opaque)
              */
             s->bl_timer_armed = false;
             s->handoff_done = true;
-            fprintf(stderr, "mt7621: kernel hand-off at pc=%08x: frame "
-                    "engine ownership changes (boot RX ring %08x dormant)\n",
-                    pc, s->bl_rx_base);
+            if (getenv("MT7621_ETHLOG") || getenv("MT7621_BOOTLOG")) {
+                fprintf(stderr, "mt7621: kernel hand-off at pc=%08x: frame "
+                        "engine ownership changes (boot RX ring %08x dormant)\n",
+                        pc, s->bl_rx_base);
+            }
             if (!getenv("MT7621_NO_HANDOFF_TIMER_CLR")) {
                 env->CP0_Count = 0;
                 env->CP0_Compare = 0;
