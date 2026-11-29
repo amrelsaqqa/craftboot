@@ -90,12 +90,25 @@ static void mt7621_wdt_expire(void *opaque)
 static uint64_t mt7621_wdt_read(void *opaque, hwaddr addr, unsigned size)
 {
     MT7621State *s = opaque;
-    uint32_t val = s->sysctl_regs[(MT7621_WDT_OFF +
-                                   (addr & (MT7621_WDT_SIZE - 1))) / 4];
+    uint32_t off = addr & (MT7621_WDT_SIZE - 1);
+    uint32_t val = s->sysctl_regs[(MT7621_WDT_OFF + (off & ~3u)) >> 2];
+
+    /*
+     * The block is 32-bit oriented, but the SoC answers byte and halfword
+     * loads, and RouterOS 7.25 uses one: its watchdog driver reads TMR1CTL
+     * with an lhu, or-s the enable bit in and writes the word back.  Not
+     * shifting here made that lhu an invalid access, which the CPU reported
+     * as a data bus error (ExcCode 7) and the kernel turned into a panic at
+     * ~7 s into the boot -- the same shape mt7621_reg_read() handles for the
+     * chip revision.
+     */
+    if (size < 4) {
+        val >>= 8 * (off & 3);
+    }
 
     if (mt7621_trace) {
         qemu_log_mask(LOG_UNIMP, "mt7621: wdt read  %03x -> %08x\n",
-                      (unsigned)(addr & (MT7621_WDT_SIZE - 1)), val);
+                      (unsigned)off, val);
     }
     return val;
 }
@@ -104,7 +117,9 @@ static void mt7621_wdt_write(void *opaque, hwaddr addr, uint64_t val,
                              unsigned size)
 {
     MT7621State *s = opaque;
-    hwaddr off = addr & (MT7621_WDT_SIZE - 1);
+    uint32_t off = addr & (MT7621_WDT_SIZE - 1);
+    uint32_t idx = (MT7621_WDT_OFF + (off & ~3u)) >> 2;
+    uint32_t word;
 
     if (mt7621_trace) {
         qemu_log_mask(LOG_UNIMP, "mt7621: wdt write %03x <- %08x\n",
@@ -115,9 +130,19 @@ static void mt7621_wdt_write(void *opaque, hwaddr addr, uint64_t val,
                 (unsigned)off, (uint32_t)val,
                 s->cpu ? (uint32_t)s->cpu->env.active_tc.PC : 0);
     }
-    s->sysctl_regs[(MT7621_WDT_OFF + off) / 4] = val;
+    if (size < 4) {
+        /* merge a byte or halfword into the word the driver keeps there */
+        unsigned shift = 8 * (off & 3);
+        uint32_t mask = (1u << (8 * size)) - 1;
 
-    switch (off) {
+        word = (s->sysctl_regs[idx] & ~(mask << shift)) |
+               (((uint32_t)val & mask) << shift);
+    } else {
+        word = (uint32_t)val;
+    }
+    s->sysctl_regs[idx] = word;
+
+    switch (off & ~3u) {
     case WDT_TMRSTAT:
         if (val & WDT_TMRSTAT_RESTART) {
             mt7621_wdt_arm(s);
@@ -134,8 +159,8 @@ static const MemoryRegionOps mt7621_wdt_ops = {
     .read = mt7621_wdt_read,
     .write = mt7621_wdt_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
-    .valid = { .min_access_size = 4, .max_access_size = 4 },
-    .impl = { .min_access_size = 4, .max_access_size = 4 },
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
 
