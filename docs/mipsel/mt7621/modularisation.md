@@ -60,11 +60,11 @@ is specific to mt7621.
 
 ## Already in place (no work needed)
 
-- `config.mk` already uses the `<source>:<destination>` list and documents the
-  copy process inline; today it has one entry:
-  `mt7621.c:hw/mips/mt7621.c`.  Add a module by adding a pair:
-  `modules/uart.c:hw/mips/mt7621/uart.c` (the directory is created by the
-  copy rule).
+- `config.mk` lists the machine's sources as plain files and documents the
+  copy process inline.  Add a module by adding its path:
+  `modules/uart.c` -- the destination is derived, `hw/mips/mt7621/uart.c`
+  (`tools/machine-dest.sh`), so there is no path to write and no way for two
+  machines to land on one file.
 - The build system (`prep`, `build`, `sync`, `export-patches`) supports
   several sources per machine.  `hw/mips/mt7621/meson.build` is **generated**
   from `mt7621_MACHINE_SRCS` by `tools/machine-meson.sh`; the two variables it

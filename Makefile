@@ -13,11 +13,15 @@
 #   make                              whatever .config selects
 #
 # Actions: check-patches, prep, build, sync, export-patches, list, defconfig,
-# clean (build/), distclean (build/ + cache).  `build` implies prep when the
-# tree does not exist yet; once it does, `build` and `sync` are incremental
-# (machine sources are re-copied, ninja rebuilds what changed).  The QEMU tree
-# is never committed: it is downloaded into a shared cache, patched in a
-# throw-away tree, and built.
+# print-wired, print-dests, clean (build/), distclean (build/ + cache).
+# `build` implies prep when the tree does not exist yet; once it does, `build`
+# and `sync` are incremental (machine sources are re-copied, ninja rebuilds
+# what changed).  The QEMU tree is never committed: it is downloaded into a
+# shared cache, patched in a throw-away tree, and built.
+#
+# Machine sources are copied by tools/machine-copy.sh, which takes their
+# destination from tools/machine-dest.sh -- never from config.mk, so two
+# machines cannot collide (see docs/machines.md).
 
 SHELL := /bin/bash
 include config.mk
@@ -48,7 +52,7 @@ SERIES   = $(wildcard patches/generic/series) $(TDIR)/series \
            $(wildcard $(foreach m,$(MACHINES),$(TDIR)/machines/$(m)/series))
 
 .PHONY: all list defconfig fetch prep build sync check-patches export-patches \
-        clean distclean
+        print-wired print-dests clean distclean
 
 DIRECT := $(wildcard targets/$(TARGET)/config.mk)
 
@@ -57,7 +61,7 @@ DIRECT := $(wildcard targets/$(TARGET)/config.mk)
 # =========================================================================
 ifeq ($(DIRECT),)
 
-ACTIONS = prep build sync check-patches export-patches
+ACTIONS = prep build sync check-patches export-patches print-dests
 
 all: build
 
@@ -100,6 +104,14 @@ all: build
 print-wired:
 	@echo $(BINARIES)
 
+# ---- print-dests: what every source becomes in the QEMU tree -------------
+# One line per source: "<machine> <src> <dest>".  The destination comes from
+# tools/machine-dest.sh, the same rule prep/build/sync/export-patches use, so
+# this is also the way to see that two machines cannot collide.
+print-dests:
+	@$(foreach m,$(MACHINES),$(foreach p,$($(m)_MACHINE_SRCS),\
+	    echo "$(m) $(p) $(shell tools/machine-dest.sh $(m) $($(m)_MACHINE_SUBDIR) $(p))";))
+
 # ---- fetch: download the pinned QEMU tag into the shared cache ------------
 fetch:
 	@if [ ! -d "$(CACHE)" ]; then \
@@ -117,8 +129,10 @@ prep: fetch
 	@cd "$(SRC)" && git init -q && git add -A && \
 	    git -c user.email=build@local -c user.name=build commit -q \
 	        -m "qemu $(TAG) baseline"
-	@set -e; $(foreach m,$(MACHINES),echo "  machine $(m)"; $(foreach p,$($(m)_MACHINE_SRCS),mkdir -p "$(SRC)/$$(dirname $(word 2,$(subst :, ,$(p))))"; cp "$(TDIR)/machines/$(m)/$(word 1,$(subst :, ,$(p)))" "$(SRC)/$(word 2,$(subst :, ,$(p)))"; ))
-	@set -e; $(foreach m,$(MACHINES),tools/machine-meson.sh "$(SRC)/$($(m)_MACHINE_SUBDIR)/meson.build" "$(m)" "$($(m)_MACHINE_SRCS)" "$($(m)_MACHINE_SS)" "$($(m)_MACHINE_SUBDIR)";)
+	@set -e; $(foreach m,$(MACHINES),echo "  machine $(m)"; \
+	    tools/machine-copy.sh "$(m)" "$($(m)_MACHINE_SUBDIR)" \
+	        "$(TDIR)/machines/$(m)" "$(SRC)" $($(m)_MACHINE_SRCS);)
+	@set -e; $(foreach m,$(MACHINES),tools/machine-meson.sh "$(SRC)/$($(m)_MACHINE_SUBDIR)/meson.build" "$(m)" "$($(m)_MACHINE_SS)" "$($(m)_MACHINE_SUBDIR)" $($(m)_MACHINE_SRCS);)
 	@set -e; for s in $(SERIES); do \
 	    while read -r p; do \
 	        [ -z "$$p" ] && continue; \
@@ -150,8 +164,9 @@ build:
 	@test -n "$(BINARIES)" || { echo "target $(TARGET) is not wired up (no BINARIES)"; exit 1; }
 	@test -f "$(SUBDIR)/.prepped" || \
 	    $(MAKE) --no-print-directory TARGET="$(TARGET)" MACHINES="$(MACHINES)" prep
-	@set -e; $(foreach m,$(MACHINES),$(foreach p,$($(m)_MACHINE_SRCS),cmp -s "$(TDIR)/machines/$(m)/$(word 1,$(subst :, ,$(p)))" "$(SRC)/$(word 2,$(subst :, ,$(p)))" || { echo "  sync $(m)/$(word 1,$(subst :, ,$(p)))"; mkdir -p "$(SRC)/$$(dirname $(word 2,$(subst :, ,$(p))))"; cp "$(TDIR)/machines/$(m)/$(word 1,$(subst :, ,$(p)))" "$(SRC)/$(word 2,$(subst :, ,$(p)))"; };))
-	@set -e; $(foreach m,$(MACHINES),tools/machine-meson.sh "$(SRC)/$($(m)_MACHINE_SUBDIR)/meson.build" "$(m)" "$($(m)_MACHINE_SRCS)" "$($(m)_MACHINE_SS)" "$($(m)_MACHINE_SUBDIR)";)
+	@set -e; $(foreach m,$(MACHINES),tools/machine-copy.sh "$(m)" "$($(m)_MACHINE_SUBDIR)" \
+	    "$(TDIR)/machines/$(m)" "$(SRC)" --changed $($(m)_MACHINE_SRCS);)
+	@set -e; $(foreach m,$(MACHINES),tools/machine-meson.sh "$(SRC)/$($(m)_MACHINE_SUBDIR)/meson.build" "$(m)" "$($(m)_MACHINE_SS)" "$($(m)_MACHINE_SUBDIR)" $($(m)_MACHINE_SRCS);)
 	@$(MAKE) --no-print-directory TARGET="$(TARGET)" MACHINES="$(MACHINES)" version-header
 	@if [ ! -f "$(OBJ)/build.ninja" ]; then \
 	    mkdir -p "$(OBJ)"; \
@@ -171,8 +186,9 @@ sync:
 	@test -f "$(SUBDIR)/.prepped" || { \
 	    echo "no tree for $(TARGET): run make TARGET=$(TARGET) prep first"; \
 	    exit 1; }
-	@set -e; $(foreach m,$(MACHINES),$(foreach p,$($(m)_MACHINE_SRCS),cmp -s "$(TDIR)/machines/$(m)/$(word 1,$(subst :, ,$(p)))" "$(SRC)/$(word 2,$(subst :, ,$(p)))" || { echo "  sync $(m)/$(word 1,$(subst :, ,$(p)))"; mkdir -p "$(SRC)/$$(dirname $(word 2,$(subst :, ,$(p))))"; cp "$(TDIR)/machines/$(m)/$(word 1,$(subst :, ,$(p)))" "$(SRC)/$(word 2,$(subst :, ,$(p)))"; };))
-	@set -e; $(foreach m,$(MACHINES),tools/machine-meson.sh "$(SRC)/$($(m)_MACHINE_SUBDIR)/meson.build" "$(m)" "$($(m)_MACHINE_SRCS)" "$($(m)_MACHINE_SS)" "$($(m)_MACHINE_SUBDIR)";)
+	@set -e; $(foreach m,$(MACHINES),tools/machine-copy.sh "$(m)" "$($(m)_MACHINE_SUBDIR)" \
+	    "$(TDIR)/machines/$(m)" "$(SRC)" --changed $($(m)_MACHINE_SRCS);)
+	@set -e; $(foreach m,$(MACHINES),tools/machine-meson.sh "$(SRC)/$($(m)_MACHINE_SUBDIR)/meson.build" "$(m)" "$($(m)_MACHINE_SS)" "$($(m)_MACHINE_SUBDIR)" $($(m)_MACHINE_SRCS);)
 	@$(MAKE) --no-print-directory TARGET="$(TARGET)" MACHINES="$(MACHINES)" version-header
 	ninja -C "$(OBJ)" $(BINARIES)
 	@for b in $(BINARIES); do ln -sf "$(PWD)/$(OBJ)/$$b" "$(SUBDIR)/$$b"; done
@@ -185,7 +201,7 @@ export-patches:
 	@mkdir -p "$(TDIR)/patches"; rm -f "$(TDIR)"/patches/*.patch
 	git -C "$(DEV)" format-patch --no-signature $(TAG)..$(DEV_BRANCH) \
 	    -o "$(PWD)/$(TDIR)/patches" -- . \
-	    $(foreach m,$(MACHINES),$(foreach p,$($(m)_MACHINE_SRCS),':(exclude)'$(word 2,$(subst :, ,$(p)))) \
+	    $(foreach m,$(MACHINES),$(foreach p,$($(m)_MACHINE_SRCS),':(exclude)'$(shell tools/machine-dest.sh $(m) $($(m)_MACHINE_SUBDIR) $(p))) \
 	    )
 	@{ echo "# Target $(TARGET) — applied in this order to $(TAG)."; \
 	   echo "# 'make TARGET=$(TARGET) check-patches' proves they apply cleanly."; \

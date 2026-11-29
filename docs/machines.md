@@ -44,7 +44,7 @@ per-module history stays bisectable.
 
 ```
 targets/<arch>/machines/<soc>/
-├── config.mk          sources (src:dest pairs), board names, dev branch
+├── config.mk          sources (plain files), board names, dev branch
 ├── <soc>.c            the machine
 ├── <soc>.h            the interface between the blocks
 ├── modules/
@@ -81,21 +81,40 @@ whole hook is the one machine patch.
 
 ## Build mapping
 
-`config.mk` maps every source to its destination explicitly, because the
-repository layout and the QEMU tree differ:
+`config.mk` lists the machine's sources as plain files, relative to the machine
+directory.  The destination in the QEMU tree is **derived**, never written
+down, by `tools/machine-dest.sh`:
 
 ```make
 ipq4019_MACHINE_SRCS := \
-    ipq4019.c:hw/arm/ipq4019.c \
-    ipq4019.h:hw/arm/ipq4019/ipq4019.h \
-    modules/uart.c:hw/arm/ipq4019/uart.c \
-    modules/gpio.c:hw/arm/ipq4019/gpio.c \
+    ipq4019.c \
+    ipq4019.h \
+    modules/uart.c \
+    modules/gpio.c \
     ...
 ```
 
-`prep`, `build`, `sync` and `export-patches` all parse the same list; the
-copy creates the destination directory, and a missing entry means the build
-silently compiles the previous copy (see *Pitfalls*).
+```
+<machine>.c at the top of the machine directory  -> hw/<qemu-arch>/<machine>.c
+every other source                               -> hw/<qemu-arch>/<machine>/<file>
+```
+
+The machine file is the one the hook patch adds with `files('<machine>.c')`;
+everything else lands inside `subdir('<machine>')`.  Two consequences:
+
+- **No collisions, by construction.**  Two machines can both have
+  `modules/eth.c` (they land in `hw/mips/mt7621/eth.c` and
+  `hw/mips/mt7622/eth.c`), and a machine cannot be pointed at another
+  machine's files.  `tools/machine-copy.sh` also refuses two sources whose
+  basenames would land on one file (`modules/eth.c` and `extra/eth.c`), which
+  used to be a silent last-one-wins overwrite.
+- **No path knowledge in `config.mk`.**  `<machine>_MACHINE_SUBDIR` and
+  `<machine>_MACHINE_SS` are the only build-tree facts it carries.
+
+`prep`, `build`, `sync` and `export-patches` all use the same rule (the last
+one to build the `:(exclude)` list), so a source can never be copied to one
+place and left out of the patch series at another.  A missing entry still
+means the build silently compiles the previous copy (see *Pitfalls*).
 
 The resulting tree mirrors the repository:
 
@@ -279,7 +298,7 @@ The same rules apply verbatim: one block per file, constructors named
 `mt7621.c`, presets as data, and one boot-tested commit per move.  Budget one
 session per 2–3 modules; the last two (`eth`, and anything with cross-block
 state) take as long as the first five together.  `mt7621` has the same
-build plumbing already (`mt7621_MACHINE_SRCS` is a one-entry pair list), so
+build plumbing already (`mt7621_MACHINE_SRCS` is a plain file list), so
 step 1 is mostly the header and the file map.
 
 ## Checklist

@@ -142,6 +142,7 @@ without interfering.
 COPYING                   license: GPL-2.0 (code is GPL-2.0-or-later)
 config.mk                 QEMU repo/tag defaults, cache location, configure args
 Makefile                  fetch / prep / build / check-patches / export-patches / clean
+tools/machine-dest.sh     where a machine source lands in the QEMU tree (one rule)
 .config                   which targets and machines are built by default
 scripts/selected.sh       resolves "mipsel/mt7621,arm/*" into build groups
 patches/generic/          patches that must apply to every target
@@ -151,7 +152,7 @@ targets/<arch>/
   patches/
   machines/<soc>/
     <soc>.c               the machine model — copied into the tree, never patched
-    config.mk             where the source goes, board presets, dev branch
+    config.mk             source list (destinations are derived), boards, dev branch
     series                machine-only patches (optional)
 docs/<arch>/<soc>/        machine documentation and model quirks
 tools/<arch>/<soc>/       converters, probes, console drivers
@@ -336,9 +337,9 @@ make TARGET=mipsel/mt7621 check-patches prep            # validate, rebuild
 make TARGET=arm/ipq4019   export-patches DEV=~/dev/qemu
 ```
 
-`export-patches` re-generates the target's patches from the branch, refreshes
-the machine source, and rewrites `series`.  `prep` replays the result into
-`build/<target>/src` as commits.
+`export-patches` re-generates the target's patches from the branch and rewrites
+`series`; the machine sources are not part of it (`config.mk` is their only
+home).  `prep` replays the result into `build/<target>/src` as commits.
 
 Patch order matters: `patches/generic/` (when it has a `series`) first, then
 `targets/<arch>/series`, then each selected machine's `series`.  A patch
@@ -354,11 +355,15 @@ Checks live next to the machines and use the built binary:
 ```sh
 tests/mipsel/mt7621/boot-smoke.sh <dump>                 # boot, check expected lines
 tests/mipsel/mt7621/net-ping.sh <dump> <guest-ip>        # boot with a tap, ping
+tests/build-layout.sh                                    # the source layout, no QEMU
 ```
 
 `boot-smoke.sh` takes the image and a timeout; expected console patterns can be
 overridden with `BOOT_EXPECT` (newline-separated regexes).  `net-ping.sh`
 accepts an optional ready-regex and uses `TAP` (default `tap0`).
+`build-layout.sh` checks the derived destinations: two machines may both have
+a `modules/eth.c`, and one machine may not have two sources that land on the
+same file.  `make TARGET=<arch> print-dests` prints the mapping.
 
 ARM scenario scripts live in `tests/arm/ipq4019/scenarios/` (board matrix,
 libvirt spike, panel/VNC helpers) with payload sources in `payloads/`.
