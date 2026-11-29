@@ -1344,14 +1344,14 @@ static void mt7621_eth_rx(MT7621State *s, const uint8_t *buf, size_t len)
         rx_off = atoi(getenv("MT7621_RX_OFF")) & 3;
     }
     /*
-     * The first few deliveries after a reset are logged unconditionally: the
-     * installed RouterOS panics in a softirq shortly after its switch driver
-     * comes up, and the tag/port a frame was delivered with is the first thing
-     * that has to be known - an invalid switch-port index there is a plausible
-     * cause for the unaligned access seen in the FDB learning path.
+     * Per-delivery trace: the tag and port a frame was handed to the guest
+     * with.  It was logged unconditionally for the first deliveries after a
+     * reset while the RouterOS panic in the FDB learning path was being
+     * chased, which put a dozen lines on stderr of every run; MT7621_RXDBG
+     * is what turns it on now, and it keeps its 200-frame budget.
      */
     {
-        static unsigned frx_boot = 6, frx_kernel = 16;
+        static unsigned frx_boot, frx_kernel;
 
         if (getenv("MT7621_RXDBG")) {
             frx_boot = frx_kernel = 200;
