@@ -5,7 +5,7 @@
 #   sudo ./lan1-bridge.sh                          # default dump, virtual cable
 #   sudo ./lan1-bridge.sh ~/kt708-ipq-...bin       # OpenWrt image instead
 #   sudo NIC=enp0s31f6 ./lan1-bridge.sh            # also put it on a real NIC
-#   sudo IPQ_PORT=1 ./lan1-bridge.sh               # wire ether1 instead of lan1
+#   sudo IPQ_PORT=1 ./lan1-bridge.sh               # wire switch port 1 instead
 #   sudo DHCP=0 ./lan1-bridge.sh                   # fixed host address, no DHCP
 #   ./lan1-bridge.sh --print                       # just the QEMU command, no root
 #
@@ -35,7 +35,9 @@
 #   NIC=""            physical port to bridge ("" = virtual cable only)
 #   BR=ipqbr0         bridge name (only used when NIC is set)
 #   TAP=tap0       tap name
-#   IPQ_PORT=5        switch port: 0=cpu 1=ether1/wan 2=lan4 3=lan3 4=lan2 5=lan1
+#   IPQ_PORT=2        ESS switch port to wire: 0=cpu, 1..5=PHY 0..4.  2 is a LAN
+#                     port for RouterOS (ether3) and OpenWrt (lan4); 5 is the
+#                     reference DTS's lan1, which RouterOS has no interface for
 #   UART_PORT=4444    TCP port for UART0
 #   UART_BIND=127.0.0.1   bind address (0.0.0.0 to reach it from another machine)
 #   DHCP=1            lease an address from the guest's own DHCP server
@@ -193,7 +195,7 @@ cd "$(dirname "$0")" || exit 1
 NIC=${NIC-}
 BR=${BR:-ipqbr0}
 TAP=${TAP:-tap0}
-IPQ_PORT=${IPQ_PORT:-5}
+IPQ_PORT=${IPQ_PORT:-2}
 UART_PORT=${UART_PORT:-4444}
 UART_BIND=${UART_BIND:-127.0.0.1}
 DHCP=${DHCP:-1}
@@ -323,10 +325,15 @@ if [ "$PRINT" = 1 ]; then
     exit 0
 fi
 
+# ESS port -> the interface each guest calls it (QCA reference names in the
+# comment, because they are what the device trees use).
 case $IPQ_PORT in
-    0) PORTNAME="cpu port" ;;   1) PORTNAME="ether1 (wan)" ;;
-    2) PORTNAME="lan4" ;;       3) PORTNAME="lan3" ;;
-    4) PORTNAME="lan2" ;;       5) PORTNAME="lan1" ;;
+    0) PORTNAME="cpu port" ;;
+    1) PORTNAME="ether2 / wan" ;;
+    2) PORTNAME="ether3 / lan4" ;;
+    3) PORTNAME="ether4 / lan3" ;;
+    4) PORTNAME="ether5 / lan2" ;;
+    5) PORTNAME="(no RouterOS iface) / lan1" ;;
     *) PORTNAME="port $IPQ_PORT" ;;
 esac
 

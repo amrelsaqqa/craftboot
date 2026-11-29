@@ -292,7 +292,8 @@ build/arm/qemu-system-arm -M "ipq4019,board=hap-ac3,eth-bridge-port=1" -m 256M \
 
 Then ping the guest from the host once its bridge is up.  Which port is
 bridged, and which address the firmware uses, depend on the board preset and
-the firmware; see the machine documentation.
+the firmware; see the machine documentation — including RouterBOOT's etherboot
+timing on ipq4019 (`eth-empty-sockets=on` restores the pre-7.18 link model).
 
 ---
 
@@ -366,7 +367,8 @@ a `modules/eth.c`, and one machine may not have two sources that land on the
 same file.  `make TARGET=<arch> print-dests` prints the mapping.
 
 ARM scenario scripts live in `tests/arm/ipq4019/scenarios/` (board matrix,
-libvirt spike, panel/VNC helpers) with payload sources in `payloads/`.
+netdev boot time, libvirt spike, panel/VNC helpers) with payload sources in
+`payloads/`.
 
 ---
 

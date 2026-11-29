@@ -102,10 +102,20 @@ by `-kernel`.  A die named with `qpic-nand-file=` (or `nor-file=`) is the part
 itself: creation is once, then every program and erase is written through.
 
 The tap is only needed for the networking flows.  `eth-bridge-port` selects
-which switch port the host sits on: `1` is the reference `wan` (RouterBOOT's
-netinstall port), `2..5` are `lan4..lan1` (use one of those for an
-OpenWrt/RouterOS LAN address).  The Ethernet model is a one-port bridge, not a
+which **ESS switch port** the host sits on (0 is the CPU port, 1..5 are the
+PHYs); the default is `2`, which is a LAN port both under RouterOS's numbering
+(ether3) and OpenWrt's (lan4).  RouterBOOT's netinstall works on any of 1..4.
+`5` is the reference device tree's `lan1` -- fine for OpenWrt, but RouterOS has
+no interface for it; see the table in `model-quirks.md`.  The Ethernet model is a one-port bridge, not a
 switch -- see `model-quirks.md`; serial-only bring-up runs without `-netdev`.
+
+With a backend attached, only that port's carrier follows the host; the other
+PHYs keep the board's link state, so RouterBOOT 7.18's switch self-test costs
+about two seconds instead of thirty.  Two consequences for netinstall:
+start the netinstall side before pressing Ctrl+E (the booter asks for its
+address immediately and gives up after ~30 s of retries), and if a harness
+depends on the old timing, `eth-empty-sockets=on` restores the previous link
+model exactly.
 
 ## Documentation
 
@@ -123,4 +133,9 @@ switch -- see `model-quirks.md`; serial-only bring-up runs without `-netdev`.
 
 ```sh
 tests/arm/ipq4019/scenarios/board-matrix.sh
+tests/arm/ipq4019/scenarios/netdev-boot.sh
 ```
+
+`netdev-boot.sh` boots the same dump with and without a `-netdev` and compares
+the time to RouterBOOT's menu: attaching a backend must not cost the guest a
+port's autonegotiation timeout (see the link bullet in `model-quirks.md`).

@@ -256,6 +256,7 @@ void ipq_board_config_resolve(MachineState *machine)
     if (ipq_cfg_set & IPQ_CFG_ETH_PORTS)  { ipq_cfg.eth_ports   = want.eth_ports; }
     if (ipq_cfg_set & IPQ_CFG_ETH_BRIDGE) { ipq_cfg.eth_bridge_port = want.eth_bridge_port; }
     if (ipq_cfg_set & IPQ_CFG_ETH_PHY_ID) { ipq_cfg.eth_phy_id  = want.eth_phy_id; }
+    if (ipq_cfg_set & IPQ_CFG_ETH_SOCKETS) { ipq_cfg.eth_empty_sockets = want.eth_empty_sockets; }
     if (ipq_cfg_set & IPQ_CFG_POWEROFF)   { ipq_cfg.poweroff    = want.poweroff; }
 
     /*
@@ -325,6 +326,10 @@ void ipq_board_config_resolve(MachineState *machine)
         ipq_cfg.eth_phy_id = strtoul(env, NULL, 0);
         env_set |= IPQ_CFG_ETH_PHY_ID;
     }
+    if ((env = getenv("QEMU_IPQ_ETH_EMPTY_SOCKETS")) && *env) {
+        ipq_cfg.eth_empty_sockets = env_true("QEMU_IPQ_ETH_EMPTY_SOCKETS");
+        env_set |= IPQ_CFG_ETH_SOCKETS;
+    }
     ipq_cfg_set |= env_set;
 
     /* 4. defaults and sanity, so the rest of the machine can trust the struct */
@@ -377,8 +382,16 @@ void ipq_board_config_resolve(MachineState *machine)
         ipq_cfg.poweroff = true;
     }
     if (!ipq_cfg.eth_bridge_port) {
-        /* port 0 is the CPU port: there is no cable to hand a host frame to */
-        ipq_cfg.eth_bridge_port = 5;
+        /*
+         * Port 0 is the CPU port: there is no cable to hand a host frame to.
+         * 2 is a front-panel port that the default configuration puts in the
+         * LAN for both guests this machine runs: RouterOS calls it ether3,
+         * OpenWrt calls it lan4, and both have all four LAN ports in the
+         * bridge.  Port 5 (the reference design's "lan1") is fine for OpenWrt
+         * but is not an interface RouterOS has at all, so it is the wrong
+         * default.
+         */
+        ipq_cfg.eth_bridge_port = 2;
     }
     if (ipq_cfg.eth_bridge_port > 6) {
         error_report("ipq4019: eth-bridge-port=%u must be 1..6",

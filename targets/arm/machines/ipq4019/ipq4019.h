@@ -234,6 +234,17 @@ typedef struct IPQBoardConfig {
     uint32_t eth_bridge_port;
     uint32_t eth_phy_id;
 
+    /*
+     * Attaching a -netdev says "a cable is in eth-bridge-port".  With this on
+     * it also says the rest of the front panel is empty (the pre-7.18 model):
+     * every other PHY reads link down.  That is the faithful reading of a
+     * board with one cable, but RouterBOOT 7.18 then spends its full
+     * autonegotiation timeout on each empty socket (~7 s, PHY reg 0x11 bit
+     * 10 polled 100 times), so the default is off and unplugged sockets are
+     * board data (eth-ports, with a leading '!') instead.
+     */
+    bool eth_empty_sockets;
+
     IPQBootDev boot;            /* which die the boot chain comes from */
 
     /*
@@ -276,6 +287,7 @@ enum {
     IPQ_CFG_QPIC_NAND_DRIVE = 1u << 25,
     IPQ_CFG_QPIC_NAND_IMAGE = 1u << 26,
     IPQ_CFG_NOR_UID         = 1u << 27,
+    IPQ_CFG_ETH_SOCKETS     = 1u << 28,
 };
 
 typedef struct IPQBoardPreset {

@@ -16,7 +16,9 @@
 #   LAN_IP=192.168.1.2/24      NET=lan: fixed address for the tap (DHCP=0)
 #   DHCP=1                     NET=lan: ask the guest for a lease instead
 #   IPQ_BRIDGE=ipqbr0          NET=bridge: bridge to join
-#   IPQ_PORT=5                 switch port the netdev is wired to (5 = lan1)
+#   IPQ_PORT=2                 switch port the netdev is wired to: 2 is a LAN
+#                              port for RouterOS (ether3) and OpenWrt (lan4),
+#                              and RouterBOOT netinstalls on it too
 #   LOG_DIR=/var/log/ipq4019   transcripts and the QEMU host log
 #
 # NET=user knobs (slirp, defaults follow the dump):
@@ -50,7 +52,7 @@ LOG_DIR=${LOG_DIR:-/var/log/ipq4019}
 SERIAL=${SERIAL:-stdio}
 SERIAL_PORT=${SERIAL_PORT:-4444}
 NET=${NET:-lan}
-IPQ_PORT=${IPQ_PORT:-5}
+IPQ_PORT=${IPQ_PORT:-2}
 DHCP=${DHCP:-1}
 TAP=${TAP:-tap0}
 

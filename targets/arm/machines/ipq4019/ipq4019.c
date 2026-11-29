@@ -2156,6 +2156,8 @@ static void ipq4019_machine_add_props(MachineClass *mc)
           IPQ_CFG_ETH_BRIDGE, IPQ_PROP_UINT32 },
         { "eth-phy-id", offsetof(IPQBoardConfig, eth_phy_id),
           IPQ_CFG_ETH_PHY_ID, IPQ_PROP_UINT32 },
+        { "eth-empty-sockets", offsetof(IPQBoardConfig, eth_empty_sockets),
+          IPQ_CFG_ETH_SOCKETS, IPQ_PROP_BOOL },
         { "poweroff",   offsetof(IPQBoardConfig, poweroff),   IPQ_CFG_POWEROFF, IPQ_PROP_BOOL },
     };
     static const char *const desc[ARRAY_SIZE(props)] = {
@@ -2180,8 +2182,11 @@ static void ipq4019_machine_add_props(MachineClass *mc)
         "LEDs as name:pin[:al];... (shown in QEMU's window; ';' separates)",
         "keys as name:pin[:al]:qcode;... (window or QMP send-key)",
         "switch PHYs as addr[:speed[:id]];... ('!' = link down)",
-        "switch port wired to the host -netdev (1..6, default lan1=5)",
+        "switch port wired to the host -netdev (1..6, default 2: a LAN port "
+        "in both RouterOS and OpenWrt; switch port 5 has no RouterOS netdev)",
         "PHY identifier for ports that do not name their own",
+        "with a -netdev, every other PHY reads link down (the pre-7.18 "
+        "model; each empty socket then costs the booter ~7 s)",
         "a CPU parked with IRQs masked powers the board off (on/off)",
     };
     ObjectClass *oc = OBJECT_CLASS(mc);

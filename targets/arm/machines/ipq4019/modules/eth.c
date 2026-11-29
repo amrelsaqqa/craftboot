@@ -62,9 +62,17 @@ static void ipq_eth_plug_host(int switch_port, bool up);
  * The packet path to the host lives in edma_tx_frame()/edma_rx_deliver()
  * below: the engine is attached to a QEMU -netdev (QEMU_IPQ_NETDEV, "net0" by
  * default) and one switch port is bridged to it (QEMU_IPQ_ETH_BRIDGE_PORT,
- * lan1 = port 5 by default).  The out-of-band DSA tag in word3 selects which
+ * switch port 2 by default -- a LAN port for RouterOS (ether3) and OpenWrt
+ * (lan4) alike; the numbering is the ESS port index, see ipq_port_name()).  The out-of-band DSA tag in word3 selects which
  * transmitted frames go out, and the port id in rrd1 tells the guest which
  * front-panel port a received frame arrived on.
+ *
+ * Attaching a backend makes only that port's link follow the host.  The rest
+ * of the panel keeps the board's links, which is what keeps RouterBOOT 7.18's
+ * five-port autonegotiation self-test down to ~2 s; with
+ * QEMU_IPQ_ETH_EMPTY_SOCKETS=1 (machine property eth-empty-sockets=on) every
+ * other socket reads link down instead, as the model did before, and each one
+ * costs the booter its ~7 s timeout.
  */
 #define IPQ_EDMA_TPD_SIZE        16
 
@@ -364,16 +372,29 @@ static void edma_tx_send(IPQEdma *e, const uint8_t *f, size_t len,
         return;
     }
     ports = (word3 >> EDMA_TPD_PORT_SHIFT) & 0x7f;
+    if (e->tx_host < 8) {
+        /* the first frames say which ports the guest believes it is using */
+        EDMA_DBG("tx %zuB bitmap %02x (bridge port %d)\n",
+                 len, ports, e->bridge_port);
+    }
     if (!(ports & (1u << e->bridge_port))) {
         /*
-         * The switch would only put this frame on the ports in the bitmap.
-         * A bridged LAN floods to every front-panel port, so this normally
-         * means the frame was steered somewhere we do not model.
+         * One wire, and the switch would put this frame only on the ports in
+         * the bitmap.  A guest that floods does not send one frame with a
+         * multi-port bitmap: it sends one copy per egress port, each with a
+         * single bit set (measured on RouterOS and OpenWrt).  The copy for
+         * eth-bridge-port is the one that belongs on the wire; every other
+         * copy would go out of a socket with no cable in it, and the model has
+         * no such socket.
+         *
+         * Sending all of them was tried and is wrong twice over: the host sees
+         * N identical frames per flood, and netinstall breaks -- the server
+         * answers each duplicate request with a fresh key and reports "key was
+         * rejected" while the agent keeps broadcasting.
          */
         if (e->tx_drop_noport < 8) {
-            EDMA_DBG("tx: drop %zuB bitmap %02x excludes bridge port %d"
-                     " (ethertype %02x%02x)\n", len, ports, e->bridge_port,
-                     len > 13 ? f[12] : 0, len > 13 ? f[13] : 0);
+            EDMA_DBG("tx: drop %zuB bitmap %02x (the wire is port %d)\n",
+                     len, ports, e->bridge_port);
         }
         e->tx_drop_noport++;
         return;
@@ -1256,10 +1277,19 @@ static IPQPhy *mdio_lookup(IPQMdio *m, int addr)
 }
 
 /*
- * The switch port names come from the board's DTS (`ports/port@N/label`), and
- * the IPQ4019 reference design puts the CPU port at 0, wan on port 1 and the
- * four LAN ports on 2..5 in reverse order.  That is also the order DSA
- * registers them, and each user port N is wired to MDIO address N - 1.
+ * These are the labels of QCA's *reference* board device tree, not of the
+ * panel in front of you: it puts the CPU port at 0, "wan" on port 1 and the
+ * four LAN sockets on 2..5 in reverse order, and each user port N is wired to
+ * MDIO address N - 1.  The numbers are hardware (ESS switch port indices);
+ * which socket they are depends on the board and on the guest's own
+ * numbering:
+ *
+ *   tag 0      the CPU port, not a socket
+ *   tag 1..5   PHY 0..4
+ *   RouterOS   ether1..ether5 are tags 0..4, so tag N is RouterOS's etherN+1
+ *              and tag 5 is an interface RouterOS does not have
+ *   OpenWrt    follows the reference labels above (lan1..lan4 = tags 5..2),
+ *              and its br-lan holds all four, so 2..5 all reach the LAN
  */
 static const char *ipq_port_name(int port)
 {
@@ -1297,28 +1327,35 @@ static void ipq_eth_set_host_link(int switch_port, bool up)
 }
 
 /*
- * The host's wire goes into one socket.  A board in front of someone has that
- * one cable in it, so attaching a backend is also saying what the rest of the
- * front panel looks like: the port the -netdev sits behind gets the host's
- * carrier, and every other copper PHY is an empty socket that reads link down.
- * Only done when a backend exists -- with no -netdev there is no host wire at
- * all, and the board's own eth-ports link states are what the guest sees.
+ * The host's wire goes into exactly one socket: the port the -netdev sits
+ * behind takes its carrier from the backend.  The rest of the front panel
+ * keeps whatever link state the board gave it (eth-ports, or the preset),
+ * unless eth-empty-sockets says otherwise.
+ *
+ * Forcing every other PHY link down here looked faithful ("a board in front
+ * of you has one cable in it") but each link-down port costs the guest its
+ * full autonegotiation timeout before the booter gives up -- RouterBOOT 7.18
+ * polls PHY register 0x11 bit 10 a hundred times at ~71 ms per port, so the
+ * four unwired ports held the boot for 30 s before it printed its menu.  The
+ * cost is not only wall time: the same 30 s used to be the window in which
+ * netinstall had to get its BOOTP server ready, because the booter only
+ * starts asking when it gets there.  eth-empty-sockets=on brings the old
+ * link model (and with it the old timing) back for such a harness.
  */
 static void ipq_eth_plug_host(int switch_port, bool up)
 {
     int i;
 
-    if (!ipq->mdio) {
-        return;
-    }
-    for (i = 0; i < ipq->mdio->nphy; i++) {
-        IPQPhy *p = &ipq->mdio->phy[i];
+    if (ipq_cfg.eth_empty_sockets && ipq->mdio) {
+        for (i = 0; i < ipq->mdio->nphy; i++) {
+            IPQPhy *p = &ipq->mdio->phy[i];
 
-        /* the port with the wire, and the switch's PCS (not a socket) */
-        if (p->addr == switch_port - 1 || p->addr == IPQ_PSGMII_ADDR) {
-            continue;
+            /* the port with the wire, and the switch's PCS (not a socket) */
+            if (p->addr == switch_port - 1 || p->addr == IPQ_PSGMII_ADDR) {
+                continue;
+            }
+            p->link = 0;
         }
-        p->link = 0;
     }
     ipq_eth_set_host_link(switch_port, up);
 }

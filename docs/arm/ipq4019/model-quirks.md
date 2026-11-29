@@ -85,21 +85,60 @@ where a guest's own panic text still lives when its console gives no output.
 The ESS/EDMA model moves frames between the guest's rings and **one** QEMU
 netdev.  There is no switch behind it:
 
-- a frame the guest transmits is accepted only if the DSA tag's port bitmap
-  contains `eth-bridge-port`; anything else is dropped (and
-  `QEMU_IPQ_EDMA_LOG=1` says which bitmap did it);
+- a frame the guest transmits goes out only if the DSA tag's port bitmap
+  contains `eth-bridge-port`; anything else is dropped and counted in
+  `noport` (the `QEMU_IPQ_DIAG` heartbeat), and `QEMU_IPQ_EDMA_LOG=1` prints
+  the first frames' bitmaps and the refused ones.  This matters more than it
+  looks: a guest that floods does **not** send one frame with several bits
+  set, it sends one copy per egress port with a single bit each (measured on
+  RouterOS and OpenWrt), so exactly one copy of a flood reaches the wire.
+  Sending every copy "because there is only one wire" was tried and is wrong:
+  the host sees N identical frames per flood and netinstall breaks -- the
+  server answers each duplicate request with a fresh key and reports `key was
+  rejected` while the agent keeps broadcasting;
 - a frame from the host is tagged as arriving on `eth-bridge-port`.
 
 The port names are the reference design's, not the guest's device tree:
 
-| switch port | PHY (MDIO) | reference name |
-|---|---|---|
-| 0 | - | cpu |
-| 1 | 0 | wan |
-| 2 | 1 | lan4 |
-| 3 | 2 | lan3 |
-| 4 | 3 | lan2 |
-| 5 | 4 | lan1 |
+The numbers are **ESS switch port indices**, not panel positions: 0 is the CPU
+port and 1..5 are the five PHYs.  The names in the third column are QCA's
+*reference* board device tree; they do not describe a MikroTik panel.
+
+| switch port (DSA tag) | PHY (MDIO) | RouterOS | QCA reference DTS |
+|---|---|---|---|
+| 0 | - | (cpu) | (cpu) |
+| 1 | 0 | ether2 | wan |
+| 2 | 1 | ether3 | lan4 |
+| 3 | 2 | ether4 | lan3 |
+| 4 | 3 | ether5 | lan2 |
+| 5 | 4 | *no interface* | lan1 |
+
+A guest maps the tag to an interface with its own numbering, and that is what
+decides which tag reaches the LAN.  Measured, host ARP and ping:
+
+- **RouterOS** numbers its panel `ether1..ether5` = tags 0..4, so tag `5` is an
+  interface it does not have and the bridge never sees the host's frames (the
+  guest transmits fine, nothing answers).  Tags 1..4 land on ether2..ether5,
+  the `defconf` bridge members.
+- **OpenWrt** follows the reference labels, and its `br-lan` holds lan1..lan4,
+  so tags 2..5 all reach the LAN.
+
+`eth-bridge-port` therefore defaults to **2**, which is a LAN port under both
+numberings (RouterOS ether3, OpenWrt lan4) and still lets RouterBOOT netinstall
+(the booter answers on any of them).  Port 5 works only for OpenWrt.
+
+RouterOS renumbers the front panel: its `ether1..ether5` are DSA ports **0..4**,
+so the model's `eth-bridge-port=5` (the device tree's `lan1`) is an interface
+RouterOS does not have -- the host's frames are tagged for a port with no
+netdev and the bridge never sees them (the guest transmits fine, nothing ever
+answers).  For a RouterOS guest put the wire on `eth-bridge-port=2` (or 1..4):
+those land on `ether2..ether5`, which `defconf` puts in `bridge`.  etherboot is
+unaffected -- RouterBOOT answers on any of them (verified with 2, ARP and ICMP
+both ways).  Measured on a RouterOS 7.17 install, ARP from the host:
+
+| `eth-bridge-port` | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| ARP/ICMP replies | yes | yes | yes | yes | **none** |
 
 Consequences, all observed:
 
@@ -108,6 +147,27 @@ Consequences, all observed:
   physical port it boots from, which is why the cable has to go into that
   socket; the model has no port-map registers to disagree with, so the bridged
   port is RouterBOOT's port.
+- **Only the bridged port's carrier follows the host.**  Attaching a `-netdev`
+  sets the link of the switch port it is wired to from the backend -- a
+  `-netdev socket` with no client connected reads link down, a tap's tun
+  carrier is not propagated by QEMU -- and leaves every other PHY at the link
+  state the board gave it.  Marking all the other sockets as empty looked
+  faithful, but RouterBOOT 7.18 polls PHY register `0x11` bit 10 a hundred
+  times at ~71 ms per port while it self-tests the switch, so four unwired
+  ports held the boot for 30 s before it printed its menu.  Unplugged sockets
+  are board data: use `eth-ports` with a leading `!` (or a preset) to say a
+  port has nothing in it.  `eth-empty-sockets=on`
+  (`QEMU_IPQ_ETH_EMPTY_SOCKETS=1`) brings the pre-7.18 model back -- with a
+  backend attached every other socket reads link down.
+- **A fast boot means an early, short etherboot window.**  RouterBOOT starts
+  BOOTP as soon as its switch self-test is done: at ~2.4 s with every socket
+  up, at ~31 s with `eth-empty-sockets=on`.  Its retry loop is the same ~210
+  attempts either way, so the faster the link check is, the shorter the
+  wall-clock window in which a netinstall server has to answer: ~30 s with the
+  default (about 7 requests/s), ~150 s with the old link model (about one
+  request per second, because the booter re-runs its calibration between
+  attempts).  Start the netinstall side *before* pressing Ctrl+E; a server
+  started after the prompt has about half a minute.
 - **OpenWrt/RouterOS LAN**: the address lives on the guest's bridge
   (`br-lan`), whose members are lan1..lan4 = ports 5..2.  Bridging port 1
   (wan) gives link-up and DHCP-client behaviour but never 192.168.1.1;

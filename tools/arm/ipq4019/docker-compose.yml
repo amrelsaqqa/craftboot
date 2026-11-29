@@ -104,7 +104,7 @@ services:
       TAP: tap0
       LAN_IP: 192.168.1.2/24
       DHCP: "1"
-      IPQ_PORT: "5"             # 5 = lan1
+      IPQ_PORT: "2"             # LAN for RouterOS (ether3) and OpenWrt (lan4)
     volumes:
       - ./dumps:/dumps:ro
       - ./logs/openwrt-tap:/var/log/ipq4019
