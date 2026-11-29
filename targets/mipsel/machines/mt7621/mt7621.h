@@ -306,8 +306,9 @@ struct MT7621State {
      */
     MemoryRegion spi;
     uint32_t spi_regs[0x100 / 4];
-    uint8_t spi_rx[32];
+    uint8_t spi_rx[64];
     bool spi_read_mode;
+    bool spi_prog_mode;             /* a page program is open (CS still low) */
     uint32_t spi_addr;
     /*
      * Winbond RDUID (0x4B) value.  RouterOS derives its software-id (and

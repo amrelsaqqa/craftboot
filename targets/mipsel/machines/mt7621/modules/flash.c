@@ -146,6 +146,11 @@ static void mt7621_spi_flash_run(MT7621State *s, const uint8_t *mosi,
         fprintf(stderr, "\n");
     }
 
+    if (n > 0 && mosi[0] != 0x02) {
+        /* only a page program stays open across bursts */
+        s->spi_prog_mode = false;
+    }
+
     if (n <= 0) {
         /* A read-only transaction continuing a READ command. */
         if (s->spi_read_mode) {
@@ -277,7 +282,19 @@ static void mt7621_spi_flash_run(MT7621State *s, const uint8_t *mosi,
         }
         switch (mosi[0]) {
         case 0x02:
-            mt7621_flash_write_bytes(s, addr, mosi + 4, n - 4);
+            /*
+             * First the burst that carries the command, then the rest of the
+             * page arrives as data-only bursts (see mt7621_spi_exec()).  Keep
+             * the running address so a burst lands where it belongs, and mark
+             * the program open until chip select goes away.
+             */
+            if (n > cmd_len) {
+                mt7621_flash_write_bytes(s, addr, mosi + cmd_len,
+                                         n - cmd_len);
+                addr += n - cmd_len;
+            }
+            s->spi_addr = addr;
+            s->spi_prog_mode = true;
             break;
         case 0x20:
             mt7621_flash_erase(s, addr, 4096);
@@ -333,8 +350,8 @@ static void mt7621_spi_exec(MT7621State *s)
     uint32_t trans = s->spi_regs[SPI_TRANS / 4];
     uint32_t morebuf = s->spi_regs[SPI_MOREBUF / 4];
     uint32_t opcode = s->spi_regs[SPI_OPCODE / 4];
-    uint8_t mosi[80];
-    uint8_t miso[32];
+    uint8_t mosi[4 + 512];
+    uint8_t miso[512];
     unsigned cmd_len, mosi_len, rx_len;
     uint32_t cmd_bits = (morebuf >> 24) & 0x3f;
     uint32_t miso_bits = (morebuf >> 12) & 0x1ff;
@@ -390,8 +407,36 @@ static void mt7621_spi_exec(MT7621State *s)
                     tx, opcode, a, low, high);
         }
     }
-    if (cmd_len + mosi_len > sizeof(mosi)) {
-        mosi_len = sizeof(mosi) - cmd_len;
+    /*
+     * A page program is not one transfer.  The driver concatenates command
+     * and data into one buffer and writes it as 4-byte words starting at
+     * OPCODE, flushing every 36 bytes (spi-mt7621's window); chip select
+     * stays asserted until the page is done (SPI_POLAR is only written 0 at
+     * the end).  So the first flush is 4 command bytes + 32 data bytes, and
+     * every later flush is 36 data bytes -- the first 4 of them are shifted
+     * as the controller's "command" but the flash sees them as data, because
+     * the opcode was latched when CS went low.
+     *
+     * RouterOS 7.25 writes its settings page that way.  Parsing each burst as
+     * a fresh command threw the payload away and turned text in the page into
+     * "commands" (0x01 = write status, 0x20 = sector erase); taking only the
+     * data half of a continuation dropped 4 bytes per burst, so the page
+     * shifted and the read-back verify failed.
+     */
+    bool cont = s->spi_prog_mode && morebuf;
+
+    if (cont) {
+        mosi_len = cmd_len + mosi_len;          /* the whole window is data */
+        cmd_len = 0;
+        mosi_len = MIN(mosi_len, MIN(sizeof(mosi), 0x100 - SPI_OPCODE));
+    } else {
+        if (cmd_len + mosi_len > sizeof(mosi)) {
+            mosi_len = sizeof(mosi) - cmd_len;
+        }
+        mosi_len = MIN(mosi_len, 0x100 - SPI_DATA0);
+    }
+    if (rx_len > sizeof(miso)) {
+        rx_len = sizeof(miso);
     }
     if (rx_len > sizeof(s->spi_rx)) {
         rx_len = sizeof(s->spi_rx);
@@ -435,8 +480,16 @@ static void mt7621_spi_exec(MT7621State *s)
             mosi[i] = (opcode >> rot[i]) & 0xff;
         }
     }
-    for (i = 0; i < (int)mosi_len; i++) {
-        mosi[cmd_len + i] = ((const uint8_t *)&s->spi_regs[SPI_DATA0 / 4])[i];
+    if (cont) {
+        /* a burst with no command: the payload starts at OPCODE */
+        for (i = 0; i < (int)mosi_len; i++) {
+            mosi[i] = ((const uint8_t *)&s->spi_regs[SPI_OPCODE / 4])[i];
+        }
+    } else {
+        for (i = 0; i < (int)mosi_len; i++) {
+            mosi[cmd_len + i] =
+                ((const uint8_t *)&s->spi_regs[SPI_DATA0 / 4])[i];
+        }
     }
 
     if (mt7621_trace) {
@@ -444,7 +497,16 @@ static void mt7621_spi_exec(MT7621State *s)
     }
 
     memset(miso, 0xff, sizeof(miso));
-    if (cmd_len == 0 && rx_len == 0 && mosi_len == 0) {
+    if (cont) {
+        /*
+         * Data-only burst of an open page program: it continues at the
+         * address the command left behind.
+         */
+        if (mosi_len) {
+            mt7621_flash_write_bytes(s, s->spi_addr, mosi, (int)mosi_len);
+            s->spi_addr += mosi_len;
+        }
+    } else if (cmd_len == 0 && rx_len == 0 && mosi_len == 0) {
         /* nothing to do */
     } else if (cmd_len == 0) {
         if (s->spi_read_mode) {
@@ -521,8 +583,9 @@ static void mt7621_spi_write(void *opaque, hwaddr addr, uint64_t val,
     }
     s->spi_regs[off / 4] = val;
     if (off == SPI_POLAR && val == 0) {
-        /* Chip select deasserted: the next read starts a new command. */
+        /* Chip select deasserted: the next transfer starts a new command. */
         s->spi_read_mode = false;
+        s->spi_prog_mode = false;
     }
 }
 
