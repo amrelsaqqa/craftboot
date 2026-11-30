@@ -38,6 +38,7 @@
 #include "hw/core/cpu.h"
 #include "exec/cpu-dcache.h"
 #include "exec/mips-dcache.h"
+#include "exec/cputlb.h"
 #include "system/memory.h"
 #include "mt7621.h"
 
@@ -177,6 +178,18 @@ static bool mt7621_dcache_access(CPUState *cs, vaddr addr, unsigned size,
         if (!dcache_smp_retired) {
             dcache_smp_retired = true;
             s->dcache.enabled = false;
+            /*
+             * Stop modelling *and* stop paying for it.  The hook also makes
+             * the MIPS TLB force every cacheable access through the slow
+             * path, so leaving it installed after retirement costs the guest
+             * three times its speed (measured: 45 s to login instead of 14)
+             * while modelling nothing -- and a guest that slow takes long
+             * enough in a yaffs scan that its own 15 s watchdog bites, which
+             * is how a reset ends up in the middle of a flash write.
+             */
+            cpu_dcache_access_handler = NULL;
+            mips_dcache_op = NULL;
+            tlb_flush_all_cpus_synced(cs);
             if (dcache_trace) {
                 fprintf(stderr, "mt7621: L1 data cache model retired (a "
                         "second CPU is running)\n");
@@ -347,6 +360,11 @@ void mt7621_dcache_reset(MT7621State *s)
     /* The retirement is per boot, not per machine. */
     dcache_smp_retired = false;
     s->dcache.enabled = dcache_baseline;
+    if (s->dcache.enabled) {
+        /* A retired boot dropped the hooks; re-install them. */
+        cpu_dcache_access_handler = mt7621_dcache_access;
+        mips_dcache_op = mt7621_dcache_cache_op;
+    }
     dl = (cpu_env(cs)->CP0_Config1 >> 10) & 7;
     line = 1u << (dl + 1);      /* Breed's encoding: Dl=2 -> 8, Dl=4 -> 32 */
     if (line < 4 || line > MT7621_DCACHE_MAXLINE) {
