@@ -1574,3 +1574,137 @@ be needed before QEMU can reproduce "this page's tag does not decode". Until
 then, the only ECC-faithful test of the loader is hardware; QEMU proves the
 no-regression path (the cave still finds all 1046 chunks when the medium has
 them).
+
+## 19. Vendor-image bring-up: four fixed defects and one open fault
+
+A netinstall of a vendor-image NPK onto the rb750gr3 image, and then
+booting the installed system, exposed four model defects that are fixed and one
+that is not.  This section is the status: what changed, the evidence for the
+open one, and the next experiments, so none of it has to be rediscovered.
+
+### 19.1 Fixed
+
+**The watchdog block answers sub-word accesses.**  The vendor image's
+`mt7621wdt` reads `TMR1CTL` (sysctl + `0x120`) with an `lhu`, or-s the enable
+bit in and writes the word back.  The WDT region only accepted 4-byte accesses,
+so the halfword load was an invalid access and the CPU reported a data bus
+error (ExcCode 7): the kernel panicked at ~7.7 s into the boot.  The ops take
+1..4 byte accesses now (a read shifts the register word by the byte lane, a
+write merges into it, the arm logic compares the word-aligned offset).
+`mt7621_reg_read()` has done the same since an older vendor kernel read the chip
+revision with an `lhu`; the WDT was split out later and missed it.
+
+**A page program continues across the driver's FIFO bursts.**  spi-mt7621 does
+not issue one transfer per page: it concatenates command and data into a
+36-byte window starting at `OPCODE`, flushes it, and keeps chip select
+asserted while it feeds the rest of the page in the same 36-byte bursts.  The
+first burst is 4 command bytes + 32 data bytes, every later burst is 36 data
+bytes (the controller shifts the first four as "command", the flash -- which
+latched the opcode when CS went low -- takes them as data).
+
+The model parsed each burst as a fresh command.  That threw the payload away
+and executed text in the page as commands (`0x01` = write status, `0x20` =
+sector erase), and once a burst was treated as data it still dropped the four
+bytes the controller calls "command", so the page shifted by four bytes per
+burst and the driver's read-back verify failed.  The vendor image prints that as
+`WARNING: retry #N to update sector 32`, gives up after twenty, and RouterBOOT
+resets the soft config on the next boot (`Boot configuration CRC error,
+applying defaults`) -- which is what made a finished install look corrupted.
+
+The window is taken verbatim: the driver's `swab32()` on the word that carries
+the command cancels against the controller's shift order, so reversing the
+first word -- the obvious reading of that `swab32` -- is the change that
+breaks it.  Verified: a boot writes the settings page with zero retries, the
+stored page holds the new CRC with everything else identical to the vendor
+page, and no CRC error follows.
+
+**Four vCPUs by default.**  The machine created `machine->smp.cpus` CPUs and
+QEMU's default is one, while the kernel's device tree declares the 1004Kc's
+2 cores x 2 TCs and brings all four up.  With one vCPU behind four announced
+CPUs `smp_call_function_many()` waited for CPUs that were never started, and
+the hung-task watchdog panicked (`softlockup: hung tasks`) about 40 s in.  The
+machine now defaults to `MT7621_MAX_CPUS` (`-smp` still overrides).
+
+**The L1 data cache model retires for SMP.**  The model keeps one cache table
+for the whole machine.  That is right for the single-CPU bootloader it was
+written for, and wrong for an SMP guest: a load on one core can be served a
+line, or a stale snapshot, that another core's cache holds, and a snapshot is
+only correct for the core that took it.  The model disables itself (one line
+on stderr) the first time a non-boot CPU performs a memory access; the
+bootloader path never starts a secondary, so Breed keeps it.  This is a
+correctness fix, not the fix for 19.2 -- `MT7621_DCACHE=0` still panics.
+
+**The first-frame `rxpkt` trace is behind `MT7621_RXDBG`.**  It used to log the
+first 6 deliveries after a reset and the first 16 after the handoff
+unconditionally, which put a dozen lines on stderr of every run.
+
+### 19.2 The open fault
+
+Intermittently -- roughly half the runs -- the installed system panics with
+
+```
+Kernel panic - not syncing: softlockup: hung tasks
+WARNING: CPU: N PID … at kernel/smp.c:420 _save_fp_context+0x73d68/0x3be9d8
+CPU: N PID … Comm: modprobed
+```
+
+at some point between ~36 s and a minute, and the panic path then fails to
+write the settings page (so the following RouterBOOT boot reports the config
+CRC error).  It reproduces **without any reboot**, so it is not the
+`/system reboot` path: `machine_restart()` only *sends* the CPU-stop IPI
+(`smp_call_function(stop_this_cpu, NULL, 0)`), it never waits.
+
+What the evidence says:
+
+| check | result |
+|---|---|
+| 1 vCPU | 0 panics in 4 runs |
+| 4 vCPUs | intermittent (~half) |
+| `MT7621_DCACHE=0` | still panics (run 1 of 3) -- not the cache model |
+| `-accel tcg,thread=single` | still panics -- not a vCPU race |
+| the panicking CPU's PC | reads as zeroed RAM: the page at `0x8f5b0000` is all `0x00000000`, i.e. `nop` |
+
+So the guest takes a bad control transfer to roughly `0x8f……`, runs through
+free memory (nops) until it has not scheduled for 20 s, and the *soft*-lockup
+watchdog panics.  The `WARNING` at `kernel/smp.c:420` above it is the
+watchdog's own `trigger_allbutself_cpu_backtrace()` from IRQ context, not the
+fault; the failing flash write is the panic path.  A bad return address plus
+zeroed memory points at a corrupted EPC/stack, with `modprobed` (the vendor image's
+module loader) as the task it interrupted -- but that is inference, not
+evidence: the panic frames print `_save_fp_context+0x…`, the nearest symbol,
+because there is no map for the module region, and the package's
+`/boot/kernel` is a 1 KB stub (`readelf` shows one 0x2b18-byte LOAD), so it
+carries no symbols either.  The vendor image offers no `/proc`, so `/proc/kallsyms`
+is not reachable from the admin CLI.
+
+### 19.3 Next steps, in order
+
+1. **Bisect the SMP model with the machine's own knobs**, two runs each at four
+   vCPUs.  A knob that turns it 0/4 names the subsystem:
+
+   ```
+   MT7621_NO_ICACHE=1    the I-cache shadow
+   MT7621_NO_L2=1        L2 residency
+   MT7621_NO_MT=1        one TC per core
+   MT7621_NO_CMGIC=1     CM GIC interrupt delivery
+   MT7621_NO_SYSTICK=1
+   ```
+
+2. If it survives all of them, treat it as an exception-path fault: a wrong
+   return address with zeroed memory is what a bad EPC or a stale TLB entry
+   looks like.  The target series' TLB/GIC patches are the place to look, and
+   `MT7621_TRACE`/`MT7621_EXCLOG` report the exceptions with the instruction
+   words.
+
+3. Get symbols once: a `System.map` for the running kernel is not in the
+   package, but the *netinstall* image (7.15) has a shell, and a matching
+   kernel built from the vendor image's sources would give a map to resolve the panic
+   frames and the module base.  Without it, the addresses can only be matched
+   by dumping the module's code and comparing it with the `.ko` files in the
+   package (`bndl/*/lib/modules/<version>`, 257 modules).
+
+4. Until it is fixed, `-smp 1` is clean in every run tried (4/4), at the cost
+   of the topology the guest's device tree declares.
+
+The fixes above are commits `fc5ab00`, `520627c`, `63ee9c1`, `5293b9b` and
+`89aab82`.
