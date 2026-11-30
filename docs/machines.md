@@ -209,6 +209,36 @@ interface.  Moving the dump to per-block `dump(FILE *)` callbacks would be the
 cleaner end state, but it is a much larger change and it buys nothing until
 the dump itself is split.
 
+### Shared code between machines: `targets/common`
+
+A block that is *the same device* on more than one SoC belongs in
+`targets/common`, not copied into each machine.  A machine still lists it in
+its own `config.mk`, with a path that climbs out of the machine directory:
+
+```make
+mt7621_MACHINE_SRCS := \
+    mt7621.c \
+    mt7621.h \
+    ../../../common/spi-nor.c \
+    ../../../common/spi-nor.h \
+    modules/flash.c \
+    ...
+```
+
+`tools/machine-dest.sh` takes the basename, so the file lands next to the
+machine's modules (`hw/mips/mt7621/spi-nor.c`, `hw/arm/ipq4019/spi-nor.c`) and
+the two copies cannot collide.  The build copies it like any other source;
+there is no shared object and no include path to add.
+
+The split to aim for is **device vs controller**.  `targets/common/spi-nor.c`
+is a SPI NOR *die*: a command byte, address phases, the status register, the
+page wrap, the 4-byte address mode, all driven one byte per clock.  A machine
+supplies the controller (how bytes reach the wire, how chip select is driven)
+and the storage, through `SpiNorOps` callbacks -- mt7621 backs it with its NOR
+buffer, ipq4019 with the mapped image plus its block-protect and persistence
+policy.  Neither machine has an opcode table any more; adding a command means
+touching one file.
+
 ## Naming
 
 - `modules/<block>.c`, one block per file; the file name is the block, not

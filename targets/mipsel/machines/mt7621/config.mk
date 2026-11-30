@@ -41,6 +41,8 @@
 mt7621_MACHINE_SRCS := \
     mt7621.c \
     mt7621.h \
+    ../../../common/spi-nor.c \
+    ../../../common/spi-nor.h \
     modules/uart.c \
     modules/regfile.c \
     modules/wdt.c \

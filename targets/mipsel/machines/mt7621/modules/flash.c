@@ -6,6 +6,7 @@
  */
 #include "qemu/osdep.h"
 #include "mt7621.h"
+#include "spi-nor.h"
 
 /*
  * SPI NOR controller (0x1e000b00).  Register layout, per the Linux and
@@ -55,231 +56,69 @@ static void mt7621_spi_jedec(uint8_t out[3])
     out[2] = v & 0xff;
 }
 
-static uint8_t mt7621_flash_read_byte(MT7621State *s, uint32_t addr)
+/*
+ * The die's storage.  The machine owns the flash buffer; the shared die model
+ * (targets/common/spi-nor.c) owns the command set, so a machine only has to
+ * answer "read/write/erase this address".
+ */
+static uint8_t mt7621_nor_read(void *opaque, uint32_t addr)
 {
-    if (s->flash && addr < s->flash_size) {
-        return s->flash[addr];
-    }
-    return 0xff;
+    MT7621State *s = opaque;
+
+    return (s->flash && addr < s->flash_size) ? s->flash[addr] : 0xff;
 }
 
-static void mt7621_flash_write_bytes(MT7621State *s, uint32_t addr,
-                                     const uint8_t *buf, int len)
+static void mt7621_nor_write(void *opaque, uint32_t addr, uint8_t val)
 {
-    int i;
+    MT7621State *s = opaque;
 
-    if (!s->flash) {
-        if (getenv("MT7621_WRLOG")) {
-            fprintf(stderr, "spi: WR helper called with s->flash == NULL "
-                    "(addr=%06x len=%d)\n", addr, len);
-        }
+    if (!s->flash || addr >= s->flash_size) {
         return;
     }
     if (getenv("MT7621_WRLOG")) {
-        static int prog_budget = 16;
-        int dirty = 0;
-        uint8_t before = addr < s->flash_size ? s->flash[addr] : 0xee;
+        static int budget = 16;
 
-        if (addr < s->flash_size) {
-            for (i = 0; i < len; i++) {
-                if (s->flash[addr + i] != 0xff) {
-                    dirty++;
-                }
-            }
-        }
-        if (dirty && prog_budget-- > 0) {
-            fprintf(stderr, "spi: PROG-NONERASED addr=%06x len=%d dirty=%d "
-                    "first=%02x\n", addr, len, dirty, before);
-        } else if (prog_budget == 16) {
-            fprintf(stderr, "spi: WR helper addr=%06x len=%d flash_size=%06llx "
-                    "before=%02x\n", addr, len,
-                    (unsigned long long)s->flash_size, before);
-            prog_budget--;
+        if (s->flash[addr] != 0xff && budget-- > 0) {
+            fprintf(stderr, "spi: program non-erased byte %06x (%02x <- %02x)\n",
+                    addr, s->flash[addr], val);
         }
     }
-    for (i = 0; i < len; i++) {
-        if (addr + i < s->flash_size) {
-            s->flash[addr + i] &= buf[i];   /* NOR can only clear bits */
-        }
-    }
+    s->flash[addr] &= val;              /* NOR can only clear bits */
 }
 
-static void mt7621_flash_erase(MT7621State *s, uint32_t addr, uint32_t len)
+static void mt7621_nor_erase(void *opaque, uint32_t addr, uint32_t len)
 {
-    uint32_t start = addr & ~(len - 1);
+    MT7621State *s = opaque;
 
+    if (!s->flash) {
+        return;
+    }
+    if (len == 0xffffffffu) {
+        len = s->flash_size;            /* chip erase */
+        addr = 0;
+    }
     if (getenv("MT7621_WRLOG")) {
-        fprintf(stderr, "spi: ER helper addr=%06x len=%06x -> start=%06x "
-                "flash=%p size=%06llx inrange=%d\n", addr, len, start,
-                (void *)s->flash, (unsigned long long)s->flash_size,
-                !!(s->flash && start + len <= s->flash_size));
+        fprintf(stderr, "spi: erase %06x len %06x\n", addr, len);
     }
-    if (s->flash && start + len <= s->flash_size) {
-        memset(s->flash + start, 0xff, len);
+    if ((uint64_t)addr + len <= s->flash_size) {
+        memset(s->flash + addr, 0xff, len);
     }
 }
 
-/*
- * The die, seen as an SPI slave.
- *
- * The controller shifts a byte stream out while chip select is asserted and
- * the flash decodes that stream; it never sees the controller's burst
- * boundaries.  Modelling it the same way is what makes a page program that
- * arrives in several 36-byte bursts work: the first burst carries the command
- * and address and every later burst is simply more data.  The previous model
- * tried to recognise bursts instead, and got the first four bytes of each one
- * wrong.
- */
-enum {
-    SPIS_IDLE = 0,      /* waiting for a command byte */
-    SPIS_ARG,           /* shifting in the address (/ dummy) bytes */
-    SPIS_READ,          /* shifting data out from spi_addr */
-    SPIS_PROGRAM,       /* shifting data in to spi_addr, wrapping in the page */
-    SPIS_STATUS,        /* RDSR: status byte, the die is never busy */
-    SPIS_RDID,          /* RDID: JEDEC id */
-    SPIS_UID,           /* RDUID: dummy byte then the unique id */
-    SPIS_IGNORE,        /* a command with nothing to shift */
+static void mt7621_nor_command(void *opaque, uint8_t cmd)
+{
+    if (getenv("MT7621_WRLOG")) {
+        fprintf(stderr, "spi: command %s (0x%02x)\n",
+                spi_nor_die_cmd_name(cmd), cmd);
+    }
+}
+
+static const SpiNorOps mt7621_nor_ops = {
+    .read = mt7621_nor_read,
+    .write = mt7621_nor_write,
+    .erase = mt7621_nor_erase,
+    .command = mt7621_nor_command,
 };
-
-static int mt7621_wrlog_budget = 40000;
-
-static void mt7621_flash_cmd(MT7621State *s, uint8_t cmd)
-{
-    s->spi_cmd = cmd;
-    s->spi_addr = 0;
-    s->spi_args = 0;
-    s->spi_arg_left = 0;
-    s->spi_ridx = 0;
-
-    switch (cmd) {
-    case 0x03:                          /* READ */
-        s->spi_mode = SPIS_ARG;
-        s->spi_arg_left = 3;
-        s->spi_next = SPIS_READ;
-        break;
-    case 0x0b:                          /* FAST READ: one mode byte follows */
-    case 0xeb:                          /* QUAD I/O fast read, same framing */
-        s->spi_mode = SPIS_ARG;
-        s->spi_arg_left = 4;
-        s->spi_next = SPIS_READ;
-        break;
-    case 0x02:                          /* PAGE PROGRAM */
-        s->spi_mode = SPIS_ARG;
-        s->spi_arg_left = 3;
-        s->spi_next = SPIS_PROGRAM;
-        break;
-    case 0x20:                          /* SECTOR ERASE 4 KiB */
-    case 0x52:                          /* BLOCK ERASE 32 KiB */
-    case 0xd8:                          /* BLOCK ERASE 64 KiB */
-        s->spi_mode = SPIS_ARG;
-        s->spi_arg_left = 3;
-        s->spi_next = SPIS_IGNORE;
-        break;
-    case 0x01:                          /* WRITE STATUS */
-        s->spi_mode = SPIS_ARG;
-        s->spi_arg_left = 1;
-        s->spi_next = SPIS_IGNORE;
-        break;
-    case 0x60:                          /* CHIP ERASE */
-    case 0xc7:
-        if (s->flash) {
-            memset(s->flash, 0xff, s->flash_size);
-        }
-        s->spi_mode = SPIS_IGNORE;
-        break;
-    case 0x05:                          /* RDSR */
-    case 0x35:                          /* RDSR2 */
-        s->spi_mode = SPIS_STATUS;
-        break;
-    case 0x9f:                          /* RDID */
-        s->spi_mode = SPIS_RDID;
-        break;
-    case 0x4b:                          /* RDUID */
-        s->spi_mode = SPIS_UID;
-        break;
-    case 0x06:                          /* WREN */
-    case 0x04:                          /* WRDI */
-    case 0xab:                          /* release from deep power down */
-        s->spi_mode = SPIS_IGNORE;
-        break;
-    default:
-        s->spi_mode = SPIS_IGNORE;
-        break;
-    }
-}
-
-static void mt7621_flash_addr_done(MT7621State *s)
-{
-    switch (s->spi_cmd) {
-    case 0x20:
-        mt7621_flash_erase(s, s->spi_addr, 4096);
-        break;
-    case 0x52:
-        mt7621_flash_erase(s, s->spi_addr, 32768);
-        break;
-    case 0xd8:
-        mt7621_flash_erase(s, s->spi_addr, 65536);
-        break;
-    case 0x02:
-        /* A page program wraps inside its 256-byte page. */
-        s->spi_page = s->spi_addr & ~0xffu;
-        break;
-    default:
-        break;
-    }
-    s->spi_mode = s->spi_next;
-}
-
-/* Clock one byte through the die and return what it drives on MISO. */
-static uint8_t mt7621_flash_spi(MT7621State *s, uint8_t mosi)
-{
-    uint8_t id[3];
-
-    switch (s->spi_mode) {
-    case SPIS_IDLE:
-        mt7621_flash_cmd(s, mosi);
-        return 0xff;
-    case SPIS_ARG:
-        /* The first three bytes are the address; a fourth (fast read's mode
-         * byte) is shifted in but ignored. */
-        if (s->spi_args < 3) {
-            s->spi_addr = (s->spi_addr << 8) | mosi;
-        }
-        if (++s->spi_args == s->spi_arg_left) {
-            mt7621_flash_addr_done(s);
-        }
-        return 0xff;
-    case SPIS_READ:
-        return mt7621_flash_read_byte(s, s->spi_addr++);
-    case SPIS_PROGRAM:
-        mt7621_flash_write_bytes(s, s->spi_addr, &mosi, 1);
-        s->spi_addr = s->spi_page | ((s->spi_addr + 1) & 0xff);
-        return 0xff;
-    case SPIS_STATUS:
-        return 0x00;                    /* WIP=0, never busy */
-    case SPIS_RDID:
-        mt7621_spi_jedec(id);
-        if (s->spi_ridx < 3) {
-            return id[s->spi_ridx++];
-        }
-        /* RouterBOOT reads four bytes and compares the whole word. */
-        s->spi_ridx++;
-        return 0x00;
-    case SPIS_UID:
-        if (s->spi_ridx == 0) {
-            s->spi_ridx++;
-            return 0x00;                /* one dummy byte */
-        }
-        if (s->spi_ridx <= 8) {
-            return (uint8_t)(s->spi_uid >> (8 * (s->spi_ridx++ - 1)));
-        }
-        s->spi_ridx++;
-        return 0xff;
-    case SPIS_IGNORE:
-    default:
-        return 0xff;
-    }
-}
 
 /*
  * Does the controller hold chip select across transfers?  The Linux driver
@@ -293,21 +132,6 @@ static uint8_t mt7621_flash_spi(MT7621State *s, uint8_t mosi)
 static bool mt7621_spi_holds_cs(MT7621State *s)
 {
     return (s->spi_regs[SPI_MASTER / 4] & SPI_MASTER_MORE_BUF) != 0;
-}
-
-/* Chip select edges: a transaction starts and ends here. */
-static void mt7621_flash_cs(MT7621State *s, bool asserted)
-{
-    if (getenv("MT7621_SPILOG")) {
-        fprintf(stderr, "spi: cs %d (was mode=%u cmd=%02x addr=%06x)\n",
-                asserted, s->spi_mode, s->spi_cmd, s->spi_addr);
-    }
-    s->spi_cs = asserted;
-    s->spi_mode = SPIS_IDLE;
-    s->spi_cmd = 0;
-    s->spi_args = 0;
-    s->spi_arg_left = 0;
-    s->spi_ridx = 0;
 }
 
 static void mt7621_spi_exec(MT7621State *s)
@@ -362,7 +186,7 @@ static void mt7621_spi_exec(MT7621State *s)
 
     if (!mt7621_spi_holds_cs(s)) {
         /* Self-contained transfer: the controller frames it with CS. */
-        mt7621_flash_cs(s, true);
+        spi_nor_die_cs(&s->spi_die, true);
     }
 
     /* The die is clocked for the command/data bytes and then for the bytes
@@ -371,7 +195,7 @@ static void mt7621_spi_exec(MT7621State *s)
     memset(miso, 0xff, sizeof(miso));
     for (i = 0; i < clocks; i++) {
         uint8_t out = i < total ? mosi[i] : 0xff;
-        uint8_t in = mt7621_flash_spi(s, out);
+        uint8_t in = spi_nor_die_xfer(&s->spi_die, out);
 
         if (i >= total) {
             miso[i - total] = in;
@@ -383,7 +207,7 @@ static void mt7621_spi_exec(MT7621State *s)
     }
 
     if (!mt7621_spi_holds_cs(s)) {
-        mt7621_flash_cs(s, false);
+        spi_nor_die_cs(&s->spi_die, false);
     }
 
     if (getenv("MT7621_SPILOG")) {
@@ -458,7 +282,7 @@ static void mt7621_spi_write(void *opaque, hwaddr addr, uint64_t val,
          * it and 0 to let go.  A transaction begins and ends on these edges,
          * which is what delimits a command stream for the die.
          */
-        mt7621_flash_cs(s, val != 0);
+        spi_nor_die_cs(&s->spi_die, val != 0);
     }
 }
 
@@ -479,7 +303,7 @@ static const MemoryRegionOps mt7621_spi_ops = {
 void mt7621_spi_reset(MT7621State *s)
 {
     memset(s->spi_regs, 0, sizeof(s->spi_regs));
-    mt7621_flash_cs(s, false);
+    spi_nor_die_reset(&s->spi_die);
 }
 
 void mt7621_spi_init(MT7621State *s)
@@ -494,6 +318,12 @@ void mt7621_spi_init(MT7621State *s)
      */
     if (s->board == MT7621_BOARD_LG_GAPM7200) {
         return;
+    }
+    {
+        uint8_t id[3];
+
+        mt7621_spi_jedec(id);
+        spi_nor_die_init(&s->spi_die, &mt7621_nor_ops, s, id, s->spi_uid);
     }
     memory_region_init_io(&s->spi, NULL, &mt7621_spi_ops, s, "mt7621.spi", 0x100);
     memory_region_add_subregion(&s->sysctl, MT7621_SPI_OFF, &s->spi);
