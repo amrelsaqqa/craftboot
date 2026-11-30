@@ -23,6 +23,13 @@
  */
 void mt7621_wdt_reset(MT7621State *s)
 {
+    if (getenv("MT7621_RSTLOG")) {
+        fprintf(stderr, "wdt reset: pending=%d ctl=%08x load=%08x cause=%d\n",
+                s->wdt_timer ? timer_pending(s->wdt_timer) : -1,
+                s->sysctl_regs[(MT7621_WDT_OFF + WDT_TMR1CTL) / 4],
+                s->sysctl_regs[(MT7621_WDT_OFF + WDT_TMR1LOAD) / 4],
+                s->wdt_rst_cause);
+    }
     if (s->wdt_timer) {
         timer_del(s->wdt_timer);
     }
@@ -87,8 +94,11 @@ static void mt7621_wdt_expire(void *opaque)
             if (!cs) {
                 continue;
             }
-            fprintf(stderr, "mt7621: wdt bark: cpu%d halted=%d irq=0x%x\n",
-                    i, cs->halted, cs->interrupt_request);
+            fprintf(stderr, "mt7621: wdt bark: cpu%d halted=%d irq=0x%x "
+                    "pc=%08x ra=%08x\n", i, cs->halted,
+                    cs->interrupt_request,
+                    (unsigned)cpu_env(cs)->active_tc.PC,
+                    (unsigned)cpu_env(cs)->active_tc.gpr[31]);
         }
     }
     warn_report("mt7621: watchdog expired at t=%lldms%s",
