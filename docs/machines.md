@@ -163,6 +163,19 @@ Everything resolves without `..` and without touching `include/`:
 | `hw/arm/ipq4019/uart.c` | `#include "ipq4019.h"` |
 | a private header (`qpic.h`) | `#include "ipq4019.h"` |
 
+### `make clean` means `make prep` again
+
+`prep` extracts the pinned QEMU tag with `git archive`, which by design does
+**not** carry submodules.  The one this build needs is `subprojects/dtc`
+(`libfdt`), and meson clones it at the first configure, so:
+
+- after `make clean`, run `make TARGET=<t> prep` before `make build` (build
+  re-runs prep if `.prepped` is missing, but the dtc clone then happens inside
+  configure and needs network once);
+- a configure failure that reads
+  `Subproject exists but has no meson.build file` is an interrupted dtc clone:
+  remove `build/<t>/src/subprojects/dtc` and re-run prep/build with network.
+
 ## What belongs where
 
 **The machine file** (`<soc>.c`) keeps only what is *the machine*: memory
