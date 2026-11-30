@@ -73,11 +73,13 @@ typedef enum MT7621Board {
  * the model's stale table, not here: a resident line equals memory (the part is
  * write-through), so the model never needs to keep a clean line's data.
  */
-typedef struct MT7621DSet {
-    uint32_t tag[4];
-    uint16_t lru[4];
-    uint8_t stale;              /* bit per way */
-} MT7621DSet;
+typedef struct MT7621DLine {
+    uint64_t tag;
+    bool valid;
+    bool dirty;
+    uint64_t lru;
+    uint8_t data[64];
+} MT7621DLine;
 
 /* How the dump stores the spare area (see nand_spare below) */
 enum {
@@ -277,17 +279,13 @@ struct MT7621State {
      * L1 data cache model (MT7621_DCACHE=1): a real 32 KiB 4-way write-through
      * cache, sized from Config1, that serves every cacheable data access.
      */
+    /* L1 D-cache model: a real 32 KiB 4-way write-through cache */
     struct {
         bool enabled;
-        uint64_t size;          /* DRAM size */
-        uint64_t alias_limit;   /* end of DRAM plus its wraparound aliases */
-        void *ram;              /* host pointer to DRAM */
-        MT7621DSet *sets;       /* nsets sets of four ways */
-        unsigned line_size;
-        unsigned line_shift;
-        unsigned nsets;
-        uint64_t clock;         /* LRU stamp source */
-        QEMUTimer *timer;       /* diagnostics only */
+        unsigned line_size, line_shift, nsets;
+        uint64_t clock;
+        MT7621DLine *lines;
+        AddressSpace as;
     } dcache;
     /* NAND die identity the NFI answers with (-M mt7621,nand-id=...) */
     uint8_t nand_id[8];
@@ -393,7 +391,7 @@ extern const MemoryRegionOps mt7621_reg_ops;
 #endif /* HW_MIPS_MT7621_H */
 
 /* modules/dcache.c */
-void mt7621_dcache_init(MT7621State *s, uint64_t ram_size);
+void mt7621_dcache_init(MT7621State *s);
 void mt7621_dcache_reset(MT7621State *s);
 void mt7621_dcache_cache_op(CPUState *cs, vaddr addr, unsigned type,
                             unsigned op);
