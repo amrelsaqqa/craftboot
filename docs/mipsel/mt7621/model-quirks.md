@@ -1575,12 +1575,16 @@ then, the only ECC-faithful test of the loader is hardware; QEMU proves the
 no-regression path (the cave still finds all 1046 chunks when the medium has
 them).
 
-## 19. Vendor-image bring-up: four fixed defects and one open fault
+## 19. Vendor-image bring-up: five model defects, and the panic they hid
 
 A netinstall of a vendor-image NPK onto the rb750gr3 image, and then
-booting the installed system, exposed four model defects that are fixed and one
-that is not.  This section is the status: what changed, the evidence for the
-open one, and the next experiments, so none of it has to be rediscovered.
+booting the installed system, exposed five defects.  Four showed up on the
+console; the fifth -- an intermittent `softlockup: hung tasks` panic -- looked
+like an SMP or cache-model bug for a long time and was only identified by
+reading the guest's printk ring buffer out of RAM.  All five are fixed.
+
+This section records each defect with its evidence, the dead ends that cost the
+most time, and why `-smp 1` was never a workaround.
 
 ### 19.1 Fixed
 
@@ -1632,15 +1636,20 @@ line, or a stale snapshot, that another core's cache holds, and a snapshot is
 only correct for the core that took it.  The model disables itself (one line
 on stderr) the first time a non-boot CPU performs a memory access; the
 bootloader path never starts a secondary, so Breed keeps it.  This is a
-correctness fix, not the fix for 19.2 -- `MT7621_DCACHE=0` still panics.
+correctness fix, not the fix for 19.4 -- `MT7621_DCACHE=0` still panicked.
+19.5 is the follow-up it needed: the retirement must not outlive a reset.
 
 **The first-frame `rxpkt` trace is behind `MT7621_RXDBG`.**  It used to log the
 first 6 deliveries after a reset and the first 16 after the handoff
 unconditionally, which put a dozen lines on stderr of every run.
 
-### 19.2 The open fault
+**The SD/MMC host is modelled, card-less.**  The vendor image's `modprobed` loads the
+vendor SD driver, which polls an unmodelled controller in a loop with no
+timeout.  That was the intermittent panic; 19.4 has the whole story.
 
-Intermittently -- roughly half the runs -- the installed system panics with
+### 19.2 The panic, and what the evidence actually said
+
+Intermittently the installed system panicked with
 
 ```
 Kernel panic - not syncing: softlockup: hung tasks
@@ -1648,63 +1657,154 @@ WARNING: CPU: N PID … at kernel/smp.c:420 _save_fp_context+0x73d68/0x3be9d8
 CPU: N PID … Comm: modprobed
 ```
 
-at some point between ~36 s and a minute, and the panic path then fails to
-write the settings page (so the following RouterBOOT boot reports the config
-CRC error).  It reproduces **without any reboot**, so it is not the
-`/system reboot` path: `machine_restart()` only *sends* the CPU-stop IPI
-(`smp_call_function(stop_this_cpu, NULL, 0)`), it never waits.
+between ~32 s and a minute after the boot, and the panic path then failed to
+write the settings page (so the following RouterBOOT boot reported the config
+CRC error).  It reproduced **without any reboot**, so it was never the
+`/system reboot` path: `machine_restart()` on MIPS only *sends* the CPU-stop
+IPI (`smp_call_function(stop_this_cpu, NULL, 0)`), it never waits.
 
-What the evidence says:
+What the evidence really said, after the fact:
 
-| check | result |
-|---|---|
-| 1 vCPU | 0 panics in 4 runs |
-| 4 vCPUs | intermittent (~half) |
-| `MT7621_DCACHE=0` | still panics (run 1 of 3) -- not the cache model |
-| `-accel tcg,thread=single` | still panics -- not a vCPU race |
-| the panicking CPU's PC | reads as zeroed RAM: the page at `0x8f5b0000` is all `0x00000000`, i.e. `nop` |
+| check | result | what it meant |
+|---|---|---|
+| 1 vCPU | 0 panics in 4 runs | **meaningless**: those runs never reached userspace.  The serial log stops at `jumping to kernel code` |
+| 4 vCPUs | intermittent (~half) | only the boots where `modprobed` loads `mtk_sd` can hit it, and that load is not deterministic (one traced boot touched the block 88 times, another not at all) |
+| `MT7621_DCACHE=0` | panicked in run 1 of 3 | not the cache model |
+| `-accel tcg,thread=single` | panicked | not a vCPU race |
+| the "stuck" PC | `0x8f4b8010` / `0x8f5b8010` | module text, read at the wrong instant by a sampling script -- not free RAM |
 
-So the guest takes a bad control transfer to roughly `0x8f……`, runs through
-free memory (nops) until it has not scheduled for 20 s, and the *soft*-lockup
-watchdog panics.  The `WARNING` at `kernel/smp.c:420` above it is the
-watchdog's own `trigger_allbutself_cpu_backtrace()` from IRQ context, not the
-fault; the failing flash write is the panic path.  A bad return address plus
-zeroed memory points at a corrupted EPC/stack, with `modprobed` (the vendor image's
-module loader) as the task it interrupted -- but that is inference, not
-evidence: the panic frames print `_save_fp_context+0x…`, the nearest symbol,
-because there is no map for the module region, and the package's
-`/boot/kernel` is a 1 KB stub (`readelf` shows one 0x2b18-byte LOAD), so it
-carries no symbols either.  The vendor image offers no `/proc`, so `/proc/kallsyms`
-is not reachable from the admin CLI.
+Two dead ends are worth recording because both looked convincing:
 
-### 19.3 Next steps, in order
+* **`-smp 1` was never clean.**  Its runs did not panic because they did not
+  boot: one vCPU behind four CPUs announced in the device tree hangs in
+  `smp_call_function_many()` (the defect behind `default_cpus = 4`), so the
+  serial ends at `jumping to kernel code`.  A "workaround" that never reaches
+  the fault is not a workaround.
+* **The "CPU ran into zeroed RAM" theory.**  A monitor script sampled every
+  vCPU's PC and reported the first address in `0x8f……`.  Those addresses were
+  live module text; the page dump that looked like `nop`s was taken from the
+  wrong base.  The real fault had no bad PC at all -- it was a loop that never
+  exits, which is what a soft lockup *is*.
 
-1. **Bisect the SMP model with the machine's own knobs**, two runs each at four
-   vCPUs.  A knob that turns it 0/4 names the subsystem:
+### 19.3 Reading the panic out of RAM
 
-   ```
-   MT7621_NO_ICACHE=1    the I-cache shadow
-   MT7621_NO_L2=1        L2 residency
-   MT7621_NO_MT=1        one TC per core
-   MT7621_NO_CMGIC=1     CM GIC interrupt delivery
-   MT7621_NO_SYSTICK=1
-   ```
+The `BUG: soft lockup - CPU#N stuck for Xs` line, `print_modules()`,
+`print_irqtrace_events()` and the whole `show_regs()` dump never reach the
+serial console: by the time `panic()` forces the console, those records are
+still queued in the printk ring buffer and are never emitted.  They are,
+however, in RAM.
 
-2. If it survives all of them, treat it as an exception-path fault: a wrong
-   return address with zeroed memory is what a bad EPC or a stale TLB entry
-   looks like.  The target series' TLB/GIC patches are the place to look, and
-   `MT7621_TRACE`/`MT7621_EXCLOG` report the exceptions with the instruction
-   words.
+Method (it takes one run): poll the serial file for `Kernel panic`, then
+`pmemsave 0 0x04000000` through the monitor, and scan the dump for the printed
+record -- `CPU: `, `Call Trace`, `epc   :`.  A record is split when the ring
+wraps, so the `$0 :`/`BUG:` lines can be missing even though the frame dump is
+there.
 
-3. Get symbols once: a `System.map` for the running kernel is not in the
-   package, but the *netinstall* image (7.15) has a shell, and a matching
-   kernel built from the vendor image's sources would give a map to resolve the panic
-   frames and the module base.  Without it, the addresses can only be matched
-   by dumping the module's code and comparing it with the `.ko` files in the
-   package (`bndl/*/lib/modules/<version>`, 257 modules).
+What it gave, for the vendor-image panic:
 
-4. Until it is fixed, `-smp 1` is clean in every run tried (4/4), at the cost
-   of the topology the guest's device tree declares.
+```
+epc   : 8f5791f4 init_module+0x561e4/0x597a0 [mtk_sd@0x8f578010]
+ra    : 8f5791f4 ...
+Status: 1100fc03  KERNEL EXL IE
+Cause : 10800400 (ExcCode 00)IPS
+CPU: 3 PID: 133 Comm: modprobed ...
+```
+
+and, just above it, two `WARNING: CPU: 3 PID: 133 at sd.c:2084/2085` with
+`init_module+0x570b8/0x57118 [mtk_sd@0x8f578010]`.
+
+The `[mtk_sd@…]` module tag is real; the `+0x561e4/0x597a0` offsets and every
+`_save_fp_context+0x…` frame are not -- module kallsyms in this image resolves
+against the wrong base, which is why the console trace looked like garbage.
+`Cause` with `ExcCode 00` means an interrupt, i.e. a timer tick landed *inside*
+the spinning code: interrupts were being delivered normally and time was
+advancing.  The CPU was not stuck in an exception; it was stuck in a loop.
+
+### 19.4 The fifth defect: an SD controller nobody modelled
+
+`mtk_sd` is the vendor image's MT6575 MSDC driver (`ralink,mt7620-sdhci`,
+`sdhci@1e130000` in the board's device tree).  The machine had no MSDC model at
+all, so those reads landed in the model's DDR alias window -- a 256 MiB alias at
+`0x10000000`, which exists so Breed can measure the DRAM size -- where the
+untouched page reads as zero.  (With a RAM size that leaves no alias the same
+address is unassigned space, and that also reads as zero.)  Either way the
+driver saw zeros.
+
+Two facts from the driver's own code (disassembled from
+`lib/modules/<version>/drivers/mmc/host/mtk_sd.ko`; the module keeps no local
+symbols, but the `__func__` strings in `.rodata` name each function):
+
+* `msdc_set_mclk()` ends with a poll of `MSDC_CFG` (offset 0) for bit 7: on
+  this block bit 7 is the clock-stable bit and bits 15:8 are `CKDIV`, which the
+  driver reads-modify-writes (`ins $v0,$zero,8,8`, then or-s the divider in).
+  A read of 0 never satisfies `while (!(cfg & 0x80))`.
+* `msdc_ops_get_cd()` reads `MSDC_PS` (offset 8), takes bit 1 and inverts it
+  (`ext $s0,$s0,1,1` / `xori $s0,$s0,1`) into `host->card_inserted`, so a
+  card-less board has to report that bit **set**.
+
+A kernel loop with interrupts enabled that never schedules is exactly what the
+per-CPU soft-lockup detector reports: its hrtimer keeps running, the
+`watchdog/N` kthread never gets the CPU, and 22 s later the timer calls
+`panic("softlockup: hung tasks")` from IRQ context -- which is also why the
+`kernel/smp.c:420` warning (`WARN_ON_ONCE(!in_task())`, from `panic()`'s
+`smp_send_stop()`) follows the panic message rather than preceding it.
+
+Why it was intermittent: the vendor image's `modprobed` does not load `mtk_sd` in
+every boot.  One traced boot touched the block 88 times, another never touched
+it at all, and the panic only happened in the boots where the driver ran --
+which is what made it look like an SMP race.
+
+The model (`modules/msdc.c`) is a 0x4000 register file at `0x1e130000`, mapped
+to system memory directly (it is outside the 1 MiB peripheral container, like
+the frame engine).  Mapping it is also what makes the address a device again:
+the DDR alias window reaches up to `0x1fffffff`, so a device window here has to
+be shadowed on purpose or guest reads see RAM.  Reads of `MSDC_CFG` return the
+written value with bit 7 set
+and the soft-reset bit cleared; `MSDC_PS` reads `CDSTS` (no card); everything
+else latches.  No interrupt is ever raised, and no command completes.
+
+One trap: `MSDC_FIFOCS` (0x14) bit 31 is a flush *request* that self-clears.
+Latching it makes `msdc_init_hw()`'s flush poll run its whole retry budget
+before giving up -- measured as 3005 reads of 0x14 in one boot -- so the model
+clears that bit on read.
+
+Verified with `MT7621_MSDCLOG=1` (every access, in order): four boots at four
+vCPUs, 88 accesses each, the flush poll reading back clear on the first read,
+the `MSDC_CFG` poll satisfied immediately, a login prompt in every run and no
+panic; four more boots without the trace were equally clean.  Before the fix
+the same setup spun in `msdc_set_mclk` and panicked in roughly half the runs.
+
+### 19.5 A warm reset must re-arm the L1D model
+
+`89aab82` retired the cache model the first time a secondary CPU ran.  The flag
+(`dcache_smp_retired`) and the resulting `dcache_noop` were file-scope statics
+that only a fresh *emulator* cleared, so a reset did not: after OpenWrt (or
+the vendor image) had run SMP, the model stayed retired -- including for the
+bootloader the reset handed the CPU to.
+
+It shows up as a warm-boot failure, not a panic.  With the watchdog expired
+(`mt7621: watchdog expired at t=…ms, resetting`) the machine reloads Breed,
+which prints its usual banner and then cannot set itself up:
+
+```
+DRAM: 256MB
+Platform: MediaTek MT7621A ver 1, eco 3
+Flash: ESMT NAND 128MiB 3.3V 8-bit (128MB) on mt7621-nfi.0
+Error: unable to allocate fifos
+Error: unable to allocate fifos
+Error: unable to allocate space for tx/rx ring!
+```
+
+Breed is single-CPU, so it never retires the model itself -- and it is the
+guest that cannot survive the `Dl=4` line size on bare TCG (see the comment in
+`mt7621_dcache_init()`), so losing the model corrupts its own memory
+management.  A cold boot of the same image is fine.
+
+The fix keeps the env baseline in `dcache_noop_baseline` and restores both
+flags in `mt7621_dcache_reset()` (which already clears the tags): the
+retirement is per *boot*, not per machine.  Verified by resetting through the
+monitor after the vendor image had retired the model -- the `retired` line appears once
+per boot again instead of once per emulator run -- and by a cold Breed boot.
 
 The fixes above are commits `fc5ab00`, `520627c`, `63ee9c1`, `5293b9b` and
-`89aab82`.
+`89aab82`, plus the MSDC model and the reset fix recorded here.
