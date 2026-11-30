@@ -1829,3 +1829,59 @@ run -- and by a cold Breed boot.
 
 The fixes above are commits `fc5ab00`, `520627c`, `63ee9c1`, `5293b9b` and
 `89aab82`, plus the MSDC model and the reset fix recorded here.
+
+### 19.6 An image written by the old burst code keeps failing its config CRC
+
+Symptom: an installed image reports
+
+```
+Boot configuration CRC error, applying defaults
+writing settings to flash... OK
+```
+
+on **every** boot, so every setting the guest saves (identity, admin password,
+the rest of the software config) behaves as if it were reverted, and the vendor image
+rewrites the block again each time.
+
+This is not the write path regressing: it is a leftover in an image that was
+written before `63ee9c1`/`5293b9b`.  The block at flash `0x20000` starts with
+`"Soft"`, a CRC, then records of `id u16, len u16, value`.  In such an image the
+first dword of every *continuation* burst is byte-reversed:
+
+| offset | should be | is |
+|---|---|---|
+| `0x20020` | `01 00 04 00` (id 1, len 4) | `00 04 00 01` |
+| `0x20068` | `0f 00 04 00` | `00 04 00 0f` |
+
+Those offsets are exactly the 36-byte burst boundaries of a 256-byte page
+(32, 68, 104 = 32 + 36n), because the old code applied the driver's `swab32` to
+the window's first word.  RouterBOOT then checks a CRC over records whose ids
+and lengths are garbage and reports a bad configuration.
+
+Repair is a single boot with the fixed model: on that boot RouterBOOT applies
+defaults and the vendor image rewrites the block, and every later boot validates.
+Measured on the vendor image, three resets of the same session:
+
+```
+boot 1: crc_error=True  wrote_settings=True
+boot 2: crc_error=False wrote_settings=False
+boot 3: crc_error=False wrote_settings=False
+```
+
+the rewritten sector carries a new CRC (`56 fb 4d 88`) and the correct
+`01 00 04 00` / `0f 00 04 00` at the burst boundaries, and booting that saved
+image from scratch shows no CRC error and reaches its login prompt.
+
+Two things this makes easy to get wrong:
+
+* **Writes leave the emulator only through `MT7621_FLASH_SAVE=<file>`**, which
+  dumps the full 16 MiB flash every 2 s.  Without it a change lives in the RAM
+  copy: it survives a guest reboot and a monitor reset, but not a new emulator
+  run.  An image used as `-kernel` has to be the saved copy (or the run has to
+  set `MT7621_FLASH_SAVE`), otherwise settings look like they revert.
+* **`watchdog expired at t=...ms, resetting` means the guest stopped petting.**
+  A healthy vendor image pets the 16-bit timer1 (15 s at prescale 1000) every ~4 s
+  -- 32 pets to t=148 s in one measured boot, 77 writes over 165 s -- so a bark
+  is the guest's own stall (a login session waiting on a terminal query, or a
+  failing default-configuration script), not a model timeout.
+  `MT7621_NO_WDT_RESET=1` turns the reset into a warning while diagnosing one.
