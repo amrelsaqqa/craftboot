@@ -1831,6 +1831,40 @@ run -- and by a cold Breed boot.
 The fixes above are commits `fc5ab00`, `520627c`, `63ee9c1`, `5293b9b` and
 `89aab82`, plus the MSDC model and the reset fix recorded here.
 
+### 19.7a The cache model generation, and why a clean build lost the netinstall
+
+There are two generations of the L1D model, and which one is installed decides
+whether a guest survives:
+
+* **the array-based model** -- a real 4-way write-through cache with data per
+  line, fills, evictions, writebacks and cache-op handling.  A bootloader that
+  runs at the hardware `Dl=4` without proper maintenance survives on it;
+* **the tag-only "stale snapshot" model** -- lines carry no data unless they
+  are stale, so a resident line is assumed to equal RAM.  The vendor image is happy
+  with either; Breed is not: on the tag-only model it reports
+  `unable to allocate fifos` and never reaches its menu, while
+  `MT7621_DCACHE=0 MT7621_DL=2` boots fine.
+
+The model is back on the array-based generation, with the three fixes that
+came after it ported over: retire on the first non-boot-CPU access, re-arm on
+reset, and the retirement notice behind `MT7621_STALETRACE`.
+
+What made this confusing for a day was the patch plumbing.  The machine patch
+set had been exported at the *five-argument* hook generation while `dcache.c`
+had moved to *seven* arguments, and the only tree where the two matched was a
+build directory prepared long before.  `make clean` threw it away, and the
+next build produced a core with **no data-cache hook at all**: no
+`cpu-dcache.h`, no `cputlb.c` call sites, no MIPS TLB `force_slow`.  The model
+was then inert (`cpu_dcache_access_handler` installed but never called with a
+translation; instrumentation showed `pa=00000000`), and the netinstaller --
+which reads the flash through cached `kseg` aliases -- stalled after its
+banner exactly as if the flash were returning junk.
+
+The series is now exported from the tree that builds and passes
+(`make check-patches` green, and a clean `prep`+`build` reproduces the tested
+binary), so the core, the machine sources and the model cannot drift apart
+again without the clean build failing.
+
 ### 19.7 The SPI NOR layer, rebuilt as a byte stream
 
 The layer had grown a pile of per-transfer heuristics -- "a page program is
