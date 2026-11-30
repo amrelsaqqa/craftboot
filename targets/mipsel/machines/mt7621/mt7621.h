@@ -308,10 +308,21 @@ struct MT7621State {
      */
     MemoryRegion spi;
     uint32_t spi_regs[0x100 / 4];
-    uint8_t spi_rx[64];
-    bool spi_read_mode;
-    bool spi_prog_mode;             /* a page program is open (CS still low) */
-    uint32_t spi_addr;
+    /*
+     * The die behind the controller, as an SPI slave: a byte stream while
+     * chip select is asserted.  There is no notion of a controller "burst"
+     * here, which is the point -- a page program that arrives in several
+     * 36-byte windows is one continuous stream to the flash.
+     */
+    uint8_t spi_mode;               /* SPIS_* */
+    uint8_t spi_cmd;                /* command byte of the open transaction */
+    uint8_t spi_arg_left;           /* address/dummy bytes still to shift in */
+    uint8_t spi_args;               /* how many have arrived */
+    uint8_t spi_next;               /* SPIS_* to enter once they have */
+    uint8_t spi_ridx;               /* position within an RDID/RDUID reply */
+    bool spi_cs;
+    uint32_t spi_addr;              /* flash address the slave is at */
+    uint32_t spi_page;              /* page base of a page program */
     /*
      * Winbond RDUID (0x4B) value.  RouterOS derives its software-id (and
      * therefore validates its license key) from this, so it has to be

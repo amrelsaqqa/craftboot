@@ -1615,12 +1615,13 @@ burst and the driver's read-back verify failed.  The vendor image prints that as
 resets the soft config on the next boot (`Boot configuration CRC error,
 applying defaults`) -- which is what made a finished install look corrupted.
 
-The window is taken verbatim: the driver's `swab32()` on the word that carries
-the command cancels against the controller's shift order, so reversing the
-first word -- the obvious reading of that `swab32` -- is the change that
-breaks it.  Verified: a boot writes the settings page with zero retries, the
-stored page holds the new CRC with everything else identical to the vendor
-page, and no CRC error follows.
+The first attempt at that fix read the window *verbatim in memory order*,
+which is a byte-reversal: the driver `swab32()`s the first word of every
+window because the controller shifts `OPCODE` out most-significant byte first
+while the FIFO shifts least-significant byte first.  Reading it verbatim
+therefore reversed the first four bytes of every continuation burst -- the
+corruption at `0x20020`/`0x20068` in §19.6 -- and the driver's read-back
+verify kept failing.  19.7 is the rebuild that gets this right.
 
 **Four vCPUs by default.**  The machine created `machine->smp.cpus` CPUs and
 QEMU's default is one, while the kernel's device tree declares the 1004Kc's
@@ -1829,6 +1830,53 @@ run -- and by a cold Breed boot.
 
 The fixes above are commits `fc5ab00`, `520627c`, `63ee9c1`, `5293b9b` and
 `89aab82`, plus the MSDC model and the reset fix recorded here.
+
+### 19.7 The SPI NOR layer, rebuilt as a byte stream
+
+The layer had grown a pile of per-transfer heuristics -- "a page program is
+open", "a read continues", an opcode byte-order guess with a rotation table --
+and every one of them was a place to get the byte alignment wrong.  Two did:
+the first four bytes of each continuation burst were stored byte-reversed, so
+the driver's read-back verify failed twenty times and vendor-image settings never
+survived a reboot.
+
+What the controller actually does, from `drivers/spi/spi-mt7621.c`:
+
+* Bytes are packed into 32-bit words starting at `OPCODE`; `MOREBUF` carries
+  the split (command bits 31:24, MISO bits 19:12, MOSI bits 9:0).
+* The driver `swab32()`s **the first word of every window** -- "the byte-order
+  of the opcode is weird" -- because the controller shifts `OPCODE` out
+  **MSB first** and the FIFO (`DATA0`..) **LSB first**.
+* With `MASTER.MORE_BUFMODE` set (the Linux driver sets it, and then owns CS
+  through `POLAR`) the stream continues across transfers.  Without it -- the
+  bootloader -- the controller frames **each transfer** with its own
+  chip-select pulse, so every transfer is a complete command on the wire.
+
+The model is now the die, as an SPI slave: `SPIS_IDLE` takes the command byte,
+`SPIS_ARG` shifts in three address bytes (a fourth dummy for fast read), then
+`SPIS_READ` / `SPIS_PROGRAM` / `SPIS_STATUS` / `SPIS_RDID` / `SPIS_UID` /
+`SPIS_IGNORE`.  A page program wraps inside its 256-byte page and the status
+byte is always `WIP=0`.  The controller side builds the MOSI stream as
+OPCODE(MSB-first) + FIFO(LSB-first) and clocks command + data + the bytes to
+capture, keeping only the last `rx_len`.
+
+Burst boundaries are now invisible to the slave, which is the hardware's
+behaviour, so a page program that arrives in seven windows lands byte for
+byte.  Verified:
+
+* The vendor image's settings write verifies first time -- zero `retry #` lines, where
+  the previous code always reached `failed to update sector 32`;
+* the config sector it writes has `01 00 04 00` / `0f 00 04 00` at its burst
+  boundaries and a new CRC, and the next boot accepts it (three resets, no
+  `Boot configuration CRC error`);
+* the booter reads `16 MiB` again and stops rewriting its settings on every
+  boot, which is the self-contained-transfer rule at work;
+* the `yaffs tragedy` / `Allocator out` spam that filled the log when writes
+  were corrupt is gone.
+
+`tools/mipsel/mt7621/spi-scan.py` still parses `MT7621_SPILOG` output (the
+line format is unchanged), and `MT7621_WRLOG` still reports the modifying
+commands.
 
 ### 19.6 An image written by the old burst code keeps failing its config CRC
 
