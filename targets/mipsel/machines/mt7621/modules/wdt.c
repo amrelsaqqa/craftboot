@@ -73,6 +73,24 @@ static void mt7621_wdt_expire(void *opaque)
      * warning for A/B; it used to be the default, which made /system reboot
      * hang forever instead of resetting.
      */
+    /*
+     * A bark means the guest stopped petting for a full period.  Record what
+     * the CPUs were doing: a halted CPU that no interrupt ever wakes looks
+     * exactly like this, and so does a task that simply blocked.
+     */
+    if (!getenv("MT7621_QUIET")) {
+        int i;
+
+        for (i = 0; i < MT7621_MAX_CPUS; i++) {
+            CPUState *cs = qemu_get_cpu(i);
+
+            if (!cs) {
+                continue;
+            }
+            fprintf(stderr, "mt7621: wdt bark: cpu%d halted=%d irq=0x%x\n",
+                    i, cs->halted, cs->interrupt_request);
+        }
+    }
     warn_report("mt7621: watchdog expired at t=%lldms%s",
                 (long long)(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1000000),
                 (!mt7621_flag("MT7621_NO_WDT_RESET") &&

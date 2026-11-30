@@ -401,9 +401,11 @@ ssize_t mt7621_flash_pread(MT7621State *s, int fd, uint64_t off,
 }
 
 /*
- * MT7621_FLASH_SAVE=<path> keeps a copy of the (writable) NOR buffer on disk
- * while the guest runs.  The memory window only exposes the first 4 MiB, so
- * pmemsave cannot reach the rest; netinstall writes the whole 16 MiB.
+ * MT7621_FLASH_SAVE=<path> is the part's backing store: mt7621_nor_load()
+ * reads it when it exists (it is the flash the guest boots from) and this
+ * timer writes it back while the guest runs.  The memory window only exposes
+ * the first 4 MiB, so pmemsave cannot reach the rest; netinstall writes the
+ * whole 16 MiB.
  */
 static void mt7621_flash_save_cb(void *opaque)
 {
@@ -456,6 +458,35 @@ void mt7621_nor_load(MT7621State *s, const char *filename)
     close(fd);
     s->flash_size = sz;
     s->spi_nor = true;
+
+    /*
+     * MT7621_FLASH_SAVE is the part's backing store, not just a dump sink:
+     * if that file exists it is the flash the guest boots from.  Without this
+     * an install persisted into it was invisible on the next run -- the
+     * -kernel dump (which has no kernel in it) was loaded again and the
+     * booter reported "kernel not found or data is corrupted".
+     */
+    {
+        const char *save = getenv("MT7621_FLASH_SAVE");
+
+        if (save) {
+            int sfd = open(save, O_RDONLY | O_BINARY);
+
+            if (sfd >= 0) {
+                off_t ssz = lseek(sfd, 0, SEEK_END);
+                lseek(sfd, 0, SEEK_SET);
+                if (ssz == sz && pread(sfd, s->flash, sz, 0) == sz) {
+                    fprintf(stderr, "mt7621: flash: %lld bytes from %s\n",
+                            (long long)sz, save);
+                } else {
+                    fprintf(stderr, "mt7621: flash: %s ignored (%lld bytes, "
+                            "want %lld)\n", save, (long long)ssz,
+                            (long long)sz);
+                }
+                close(sfd);
+            }
+        }
+    }
 
     /*
      * The flash controller's memory window covers the whole part, not just the
