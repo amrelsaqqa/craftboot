@@ -26,6 +26,13 @@
 - **docs**: `model-quirks.md` §20 now records the actual cause and evidence
   (the "half the expiries" hypothesis was wrong; expiries are on time).
 
+- **mt7621/LG: warm reboots no longer stall in Breed's NAND scan.**  The GIC
+  reset stored only the low half of the VP compare, so `0xN_ffffffff` was
+  armed instead of the all-ones sentinel; its expiry held local 1 pending and
+  IP2 asserted, and the next guest (Breed) could not acknowledge it.  Reset
+  the high half, the timer map and the CPU pins, cancel every CPU's stale
+  CP0 QEMU timer, and flush the TLBs when the L1D model is re-armed.
+
 ## v0.4.0 — 2026-11-22
 
 The MT7621 machine now runs the *installed* system end to end: netinstall over

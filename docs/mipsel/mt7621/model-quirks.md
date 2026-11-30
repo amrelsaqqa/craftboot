@@ -2114,3 +2114,75 @@ knob removals are in the machine sources (`modules/dcache.c`, `mt7621.c`,
 `modules/cm.c`, `modules/systick.c`, `modules/wdt.c`).  The bark dump now
 also prints each CPU's CP0 Count/Compare/Status and every VP's pending
 compare, which is what made the frozen `vp1` visible in one run.
+
+## 21. Warm reboot on the LG board: the GIC compare high half survives the reset
+
+After OpenWrt has run from the LG GAPM-7200 die image, a warm reboot --
+Breed's `Rebooting...`, the monitor's `system_reset`, or a guest reset --
+printed
+
+```
+NAND: Factory BBT found at 0x07fe0000
+NAND: Scanning for bad blocks
+```
+
+and never went further.  A cold boot, and a reset taken before Linux had
+started, were fine.  The trigger is the previous guest's GIC state, not the
+NAND medium: a snapshot of the medium at the reset is byte-identical to the
+input dump (`MT7621_NAND_SNAP`), and `MT7621_DCACHE=0` lets the same warm
+reboot reach the scan's end (and then fail later in Breed's DMA allocator,
+as expected at `Dl=4`).
+
+### 21.1 What the state said
+
+With a temporary per-second state dump (not shipped) taken at the stall:
+
+```
+gicstate: vp0 pend=00000002 mask=00000032 tmap=00000000 cmap=80000000
+          cause=40000400 status=11002402 halted=0 irq=2
+```
+
+`pend` bit 1 is the GIC count/compare (local 1) pending.  `mask=0x32` leaves
+local 1 unmasked and `compare_map=0x80000000` routes it to CPU pin 0, so the
+GIC output line (IP2) is held.  `Cause=0x40000400` is BD + ExcCode 0
+(interrupt) with IP2 set, and `irq=2` is `CPU_INTERRUPT_HARD`: the CPU is
+taking an interrupt on every instruction, its handler has nothing to
+acknowledge, `eret` returns, and it faults again.  The same run logged
+~189 million data-cache accesses in that exception/`eret` path while the
+NAND row address stayed 0.
+
+### 21.2 Why the high half was wrong
+
+`gic_reset()` stored the low half only:
+
+```c
+mips_gictimer_store_vp_compare(gic->gic_timer, i, 0xffffffff);
+```
+
+That keeps `COMPARE_HI` from the previous guest.  On a 64-bit-counter guest
+the pair is `0xN_ffffffff`, which is **not** the all-ones "not programmed"
+sentinel, so `gic_vptimer_update()` armed a real deadline.  When it expired
+it raised local 1 -- a line the next guest (Breed) never uses or
+acknowledges -- and IP2 stayed asserted forever.
+
+Clearing `pend` in `gic_reset()` was also not enough: QEMU's IRQ lines are
+level state, so the CPU input stayed asserted.  `GIC_VPE_TIMER_MAP` was not
+reset either, and every CPU's `env.timer` (the QEMU timer armed from CP0
+Compare) survived the reset, as did the TLB entries the previous guest
+filled after the L1D model was retired.
+
+### 21.3 The fix
+
+* `gic_reset()` writes `COMPARE_HI = 0` before `COMPARE_LO = 0xffffffff`,
+  resets `GIC_VPE_TIMER_MAP` to its unmapped reset value, and re-evaluates
+  every CPU input pin from the cleared pending state.  The gictimer's
+  `delivered` marker is cleared with the sentinel (patch `0015`).
+* `mt7621_reset()` cancels `env.timer` and clears Count/Compare/Cause on
+  **every** CPU, not just CPU0.
+* `mt7621_dcache_reset()` flushes the TLBs after re-installing the model, so
+  entries from the retired boot cannot bypass it.
+
+Verified on the 132 MiB LG die dump: boot OpenWrt, reset at 30 s, the second
+Breed scans (`Flash: ESMT NAND ...`) and OpenWrt boots to its console.  The
+SPI/vendor-image boot and the under-load watchdog test are unchanged.
+
