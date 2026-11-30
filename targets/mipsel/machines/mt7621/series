@@ -10,3 +10,4 @@ targets/mipsel/machines/mt7621/patches/0011-mt7621-force-the-slow-path-for-real-
 targets/mipsel/machines/mt7621/patches/0012-mt7621-1004Kc-MT-bring-up-CP0-compare-via-GIC-local-.patch
 targets/mipsel/machines/mt7621/patches/0013-mips-note-why-the-dcache-hook-takes-the-virtual-addr.patch
 targets/mipsel/machines/mt7621/patches/0014-mips-gictimer-deliver-a-late-VP-deadline-once-instea.patch
+targets/mipsel/machines/mt7621/patches/0015-mips-gic-reset-the-compare-high-half-the-timer-map-an.patch

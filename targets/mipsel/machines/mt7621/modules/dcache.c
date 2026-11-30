@@ -377,6 +377,16 @@ void mt7621_dcache_reset(MT7621State *s)
         /* A retired boot dropped the hooks; re-install them. */
         cpu_dcache_access_handler = mt7621_dcache_access;
         mips_dcache_op = mt7621_dcache_cache_op;
+        /*
+         * The previous guest filled TLBs after the model was retired, and
+         * those entries do not carry TLB_FORCE_SLOW.  QEMU preserves
+         * CPUMIPSState.tlb across a CPU reset, so without this flush the
+         * re-installed model is bypassed by every entry the old guest left
+         * behind - Breed then hangs in its NAND bad-block scan on a warm
+         * reboot because it maintains the hardware Dl=4 cache that the
+         * model is supposed to be describing.
+         */
+        tlb_flush_all_cpus_synced(cs);
     }
     dl = (cpu_env(cs)->CP0_Config1 >> 10) & 7;
     line = 1u << (dl + 1);      /* Breed's encoding: Dl=2 -> 8, Dl=4 -> 32 */

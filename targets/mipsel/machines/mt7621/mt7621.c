@@ -1125,9 +1125,22 @@ static void mt7621_reset(void *opaque)
      * which the kernel eventually disables.  A real reset clears the timer;
      * clear it here so the guest starts from the same state.
      */
-    env->CP0_Count = 0;
-    env->CP0_Compare = 0;
-    env->CP0_Cause &= ~(1 << 9);         /* CP0Ca_TI */
+    {
+        int ci;
+
+        for (ci = 0; ci < (int)s->ncpus; ci++) {
+            /*
+             * Cancel any QEMU timer the previous guest armed from CP0
+             * Compare.  Writing the register fields alone leaves it armed;
+             * when it expired it raised the GIC's CP0-compare line, which
+             * the next guest does not handle (see gic_reset()).
+             */
+            timer_del(s->cpus[ci]->env.timer);
+            s->cpus[ci]->env.CP0_Count = 0;
+            s->cpus[ci]->env.CP0_Compare = 0;
+            s->cpus[ci]->env.CP0_Cause &= ~(1 << 9);  /* CP0Ca_TI */
+        }
+    }
     env->active_tc.PC = s->entry;
     if (getenv("MT7621_ENTRY_DIRTY") && s->elf_kernel) {
         /* reproduce the CP0/TLB state RouterBOOT leaves at the hand-over */

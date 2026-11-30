@@ -1,0 +1,84 @@
+From 5a25b9574e741c7b0d76d3df3a63610ed942ed30 Mon Sep 17 00:00:00 2001
+From: Amr Elsaqqa <amrelsaqqa@hotmail.com>
+Date: Mon, 30 Nov 2026 22:02:25 +0200
+Subject: [PATCH] mips-gic: reset the compare high half, the timer map and the
+ CPU lines
+
+A warm reset stored only the low half of each VP compare (0xffffffff) and
+left the previous guest's high half in place.  The result, 0xN_ffffffff,
+is not the all-ones 'not programmed' sentinel, so the model armed a real
+deadline for a bootloader that never uses the GIC timer.  When it expired,
+local 1 was set pending; compare_map and mask route local 1 to a CPU pin,
+so IP2 stayed asserted and every instruction took an interrupt the new
+guest could never acknowledge.  On the LG GAPM-7200 that stalled Breed's
+NAND bad-block scan on every warm reboot while a cold boot was fine.
+
+Write HI=0 before LO=0xffffffff, reset GIC_VPE_TIMER_MAP to its unmapped
+reset value, re-evaluate every CPU input pin from the cleared pending
+state (QEMU irq lines are level state, so zeroing pend does not lower
+them), and clear the gictimer 'delivered' marker along with the sentinel.
+---
+ hw/intc/mips_gic.c       | 26 ++++++++++++++++++++++++++
+ hw/timer/mips_gictimer.c |  9 +++++++++
+ 2 files changed, 35 insertions(+)
+
+diff --git a/hw/intc/mips_gic.c b/hw/intc/mips_gic.c
+index 43bce8e..f0be1d5 100644
+--- a/hw/intc/mips_gic.c
++++ b/hw/intc/mips_gic.c
+@@ -601,9 +601,35 @@ static void gic_reset(void *opaque)
+         /* PERFCNT, TIMER and WD not implemented */
+         gic->vps[i].mask        = 0x32;
+         gic->vps[i].compare_map = GIC_MAP_TO_PIN_MSK;
++        /* The reset value of every map is "not routed" (see 15. CP0). */
++        gic->vps[i].timer_map   = 0x0;
++        /*
++         * The reset value of the compare pair is HI=0, LO=0xffffffff.  A
++         * warm reset must clear the high half too: storing only the low
++         * half leaves 0xN_ffffffff, which is not the "not programmed"
++         * sentinel and arms a real deadline that a bootloader never
++         * acknowledges (local 1 held high -> IP2 storm -> the Breed
++         * bad-block scan stalls).
++         */
++        mips_gictimer_store_vp_compare_hi(gic->gic_timer, i, 0);
+         mips_gictimer_store_vp_compare(gic->gic_timer, i, 0xffffffff);
+         gic->vps[i].other_addr  = 0x0;
+     }
++    /*
++     * Clearing pend above is not enough: the CPU input pins may still be
++     * asserted from the guest that was running when the reset happened.
++     * QEMU's irq lines are level state, so re-evaluate every pin from the
++     * now-clear pending state to drop them; otherwise the next guest takes
++     * an interrupt it never asked for and can never acknowledge (the warm
++     * Breed bad-block scan stalled exactly this way at IP2).
++     */
++    for (i = 0; i < gic->num_vps; i++) {
++        int pin;
++
++        for (pin = 0; pin < GIC_CPU_INT_MAX + 1; pin++) {
++            mips_gic_set_vp_irq(gic, i, pin);
++        }
++    }
+     for (i = 0; i < gic->num_irq; i++) {
+         gic->irq_state[i].enabled = 0;
+         gic->irq_state[i].pending = 0;
+diff --git a/hw/timer/mips_gictimer.c b/hw/timer/mips_gictimer.c
+index b4b40fd..71364d2 100644
+--- a/hw/timer/mips_gictimer.c
++++ b/hw/timer/mips_gictimer.c
+@@ -294,6 +294,15 @@ void mips_gictimer_store_vp_compare(MIPSGICTimerState *gictimer,
+     gictimer->vptimers[vp_index].compare =
+         (gictimer->vptimers[vp_index].compare & ~0xffffffffULL) |
+         (compare & 0xffffffffULL);
++    /*
++     * The all-ones pair is the reset value ("not programmed").  Clear the
++     * ack marker with it, or a warm reset could inherit a delivered value
++     * from the previous guest and suppress a legitimate deadline that
++     * happens to use the same absolute compare.
++     */
++    if (gictimer->vptimers[vp_index].compare == 0xffffffffULL) {
++        gictimer->vptimers[vp_index].delivered = 0xffffffffULL;
++    }
+     gic_vptimer_update(gictimer, vp_index,
+                        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+ }
