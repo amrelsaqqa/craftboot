@@ -2,24 +2,24 @@
 
 ## v0.5.0 — 2026-11-30
 
-RouterOS 7.25.2 now installs, boots, logs in and survives reboots from SPI
+A vendor image now installs, boots, logs in and survives reboots from SPI
 on the MT7621 machines, Breed still boots on both NAND boards (B70 and LG
 GAPM-7200), and the machine no longer resets itself under host load.  Most
 of the release went into two defects that looked like guest bugs: a late GIC
 VP deadline that the model dropped, and GIC state that survived a warm reset
 and wedged the next guest in an interrupt it could never acknowledge.  A
-7.25.2 boot reaches its login prompt in 12-13 s (45 s at the start of the
+vendor-image boot reaches its login prompt in 12-13 s (45 s at the start of the
 cycle, 18.5 s after the cache model stopped taxing the kernel), and a B70 /
 Linux 6.6 image reaches `br-lan` forwarding in 38.9 s.
 
-### RouterOS 7.25.2 and the MT7621 machine
+### The vendor image and the MT7621 machine
 
 - **Four vCPUs by default.**  The kernel's device tree declares the 1004Kc's
   2 cores x 2 TCs and brings all four up; the machine was creating QEMU's
   default single vCPU, so `smp_call_function_many()` waited for CPUs that
   never started and the hung-task watchdog panicked.  `default_cpus` is 4 now
   (`-smp` still overrides).
-- **The watchdog block answers sub-word accesses.**  RouterOS reads TMR1CTL
+- **The watchdog block answers sub-word accesses.**  The vendor image reads TMR1CTL
   with an `lhu`, ORs in the enable bit and writes the word back; the block
   accepted 4-byte accesses only, so that load was a data bus error (ExcCode 7)
   and the kernel panicked ~7.7 s in, then failed to write RouterBOOT's soft
@@ -30,7 +30,7 @@ Linux 6.6 image reaches `br-lan` forwarding in 38.9 s.
   payload as opcodes and shifted the page by four bytes per burst.  A program
   now stays open across bursts until CS deasserts (or another command), with
   the first window's data half written at the command address.
-- **A card-less SD/MMC host.**  RouterOS loads `mtk_sd` and spins on
+- **A card-less SD/MMC host.**  The vendor image loads `mtk_sd` and spins on
   `MSDC_CFG` bit 7 (clock stable) until the watchdog panics; the model was
   missing, so an unassigned read returned zero.  The new 0x4000 register file
   reports CKSTB, CDSTS for an empty slot, self-clears the FIFO flush bit
@@ -40,7 +40,7 @@ Linux 6.6 image reaches `br-lan` forwarding in 38.9 s.
   peripheral container at offsets outside its extent, so the block was
   unreachable and a read landed in the DDR alias.  Both windows are mapped at
   the device tree's addresses now, and HCSPARAMS1 has the spec field order
-  (MaxSlots[7:0], MaxIntrs[15:8], MaxPorts[30:24]); RouterOS registers both
+  (MaxSlots[7:0], MaxIntrs[15:8], MaxPorts[30:24]); the vendor image registers both
   roothubs and starts the controller.
 - **The L1D model is the array-based generation again.**  A real 4-way
   write-through cache with data per line, fills and writebacks is what Breed
@@ -130,10 +130,10 @@ Linux 6.6 image reaches `br-lan` forwarding in 38.9 s.
   name).
 - **ipq4019 board data.**  Empty sockets no longer read link down unless the
   backend is behind them (RouterBOOT's 30 s PHY self-test is gone), the
-  default bridge port is 2 so RouterOS's ether3/RouterBOOT netinstall work,
+  default bridge port is 2 so the vendor image's ether3/RouterBOOT netinstall work,
   and a flooded frame keeps its DSA egress bitmap (one copy on the wire, not
   one per port - netinstall-cli no longer sees five keys).
-- **Documentation**: `model-quirks.md` §19 (7.25 bring-up, the SD controller
+- **Documentation**: `model-quirks.md` §19 (vendor-image bring-up, the SD controller
   behind the panic, the warm-reset re-arm), §19.7/§19.7a (the SPI rebuild and
   the two cache generations), §20 (the late VP deadline, with the evidence
   that the earlier "half the expiries" reading was wrong) and §21 (the LG
@@ -160,7 +160,7 @@ the CM GIC advertisement and the 2-VPs-per-core topology are unconditional.
 ## v0.4.0 — 2026-11-22
 
 The MT7621 machine now runs the *installed* system end to end: netinstall over
-the tapped PHY, the installed RouterOS booting from the NAND die image, and
+the tapped PHY, the installed vendor image booting from the NAND die image, and
 repeated reboots (including `/system reboot` through the watchdog) without
 panics or lost state.  The 1004Kc is modelled as what it is (two cores, two VPs
 each), the SoC resets completely instead of inheriting latched state from the
@@ -206,7 +206,7 @@ yaffs filesystem - which is what made the last class of failures visible.
   model and the per-boot bring-up latches.  Only DRAM, the flash media and the
   board's strapping properties survive, like the silicon.  `model-quirks.md`
   §17 has the table and the ordering rules.
-- **Watchdog**: expiry now resets the SoC (the hardware contract RouterOS relies
+- **Watchdog**: expiry now resets the SoC (the hardware contract the vendor image relies
   on for `/system reboot`); `MT7621_NO_WDT_RESET=1` turns it back into a warning.
   The armed bark is dropped on reset, so a reboot cannot inherit the previous
   boot's countdown.

@@ -1797,7 +1797,7 @@ RUN|INTE) and still reaches its login prompt with no soft lockup.
 
 ### 19.5 A warm reset must re-arm the L1D model
 
-`89aab82` retired the cache model the first time a secondary CPU ran.  The flag
+`456ee82` retired the cache model the first time a secondary CPU ran.  The flag
 (`dcache_smp_retired`) and the resulting `dcache_noop` were file-scope statics
 that only a fresh *emulator* cleared, so a reset did not: after OpenWrt (or
 the vendor image) had run SMP, the model stayed retired -- including for the
@@ -1828,8 +1828,8 @@ monitor after the vendor image had retired the model -- with `MT7621_STALETRACE=
 the `retired` line appears once per boot again instead of once per emulator
 run -- and by a cold Breed boot.
 
-The fixes above are commits `fc5ab00`, `520627c`, `63ee9c1`, `5293b9b` and
-`89aab82`, plus the MSDC model and the reset fix recorded here.  The
+The fixes above are commits `afbcaf2`, `da3e9d8`, `2702e09`, `05323cc` and
+`456ee82`, plus the MSDC model and the reset fix recorded here.  The
 retirement trigger has since moved from "a secondary VP ran" to the kernel
 hand-off as well; see §20.4.
 
@@ -1935,7 +1935,7 @@ the rest of the software config) behaves as if it were reverted, and the vendor 
 rewrites the block again each time.
 
 This is not the write path regressing: it is a leftover in an image that was
-written before `63ee9c1`/`5293b9b`.  The block at flash `0x20000` starts with
+written before `2702e09`/`05323cc`.  The block at flash `0x20000` starts with
 `"Soft"`, a CRC, then records of `id u16, len u16, value`.  In such an image the
 first dword of every *continuation* burst is byte-reversed:
 

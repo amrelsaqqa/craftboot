@@ -16,7 +16,7 @@ of 880 MHz ticks), the guest reports success to the clockevents core even
 though the deadline is already behind, and the model then disarmed it.
 The CPU stayed halted forever: with one VP's next event gone the guest
 stopped petting the 15 s watchdog and the SoC reset in the middle of a
-flash write.  Measured on the installed 7.25.2 image under host load: vp1
+flash write.  Measured on the installed vendor image under host load: vp1
 frozen with compare 11.37 s behind and pending=0, then bark.
 
 Deliver such a deadline once, at the next main-loop pass.  The ISR

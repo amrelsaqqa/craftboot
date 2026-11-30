@@ -37,7 +37,7 @@ pending) alongside its own compare.
 
 GIC_VPE_CTL must report TIMER_ROUTABLE (bit 1): gic_get_c0_compare_int()
 uses it to decide between the GIC local timer and CPU IP7.  Reporting 0 put
-a guest that registers the r4k clockevent (RouterOS sets mips_hpt_frequency)
+a guest that registers the r4k clockevent (the vendor image sets mips_hpt_frequency)
 on IP7 while cpu_mips_timer_irq() delivered the compare as local 2 - a line
 nobody acknowledged, held high (giclevel: local 2 held high) and eventually
 wedging a CPU.
