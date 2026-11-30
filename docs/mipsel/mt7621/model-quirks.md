@@ -2186,3 +2186,48 @@ Verified on the 132 MiB LG die dump: boot OpenWrt, reset at 30 s, the second
 Breed scans (`Flash: ESMT NAND ...`) and OpenWrt boots to its console.  The
 SPI/vendor-image boot and the under-load watchdog test are unchanged.
 
+## 22. The NAND FIFO write status, and a one-byte-over row
+
+A firmware upgrade through Breed's web page (or the equivalent
+`flash write` in its shell) failed with
+
+```
+mt7621-nand: NFI core FIFO write operation timed out
+```
+
+before a single page reached the medium.  Two model defects, both only on
+the write side:
+
+### 22.1 NFI_FIFOSTA was not modelled
+
+The writer waits for bit 14 of the register at NFI + `0x64` before it hands
+each word to `NFI_DATAW`; the model had no `0x64` case, so the read returned
+zero and the wait expired.  `NFI_FIFOSTA` now reports `0x4000` (the write
+stage always has room), which is the same "never busy" convention as
+`PIO_DIRDY` and `ADDRCNTR`.
+
+### 22.2 The row was assembled from one byte too many
+
+With the FIFO status fixed the program ran, but its read-back verify failed:
+a `0x2000`-byte write at `0x4000000` was programmed at page `0xf8000`
+instead of `0x8000`.  Breed sends the address as `00 00 00 80 0f` - the page
+number is the two bytes `00 80` and the trailing `0x0f` is not part of it -
+while `mt7621_nfi_addr_row()` unconditionally read three row bytes.  A
+128 MiB / 2 KiB device has 65536 pages, so two row bytes are the whole
+address; the model now derives the row width from
+`nand_size / nand_stride`, and a third byte cannot shift the page out of the
+chip (where the program was silently skipped and the verify then failed).
+
+### 22.3 Verification
+
+In the Breed shell, on the 132 MiB die image:
+
+```
+flash erase 0x4000000 0x20000
+flash write verify 0x4000000 0x81000000 0x2000
+```
+
+now reaches 100% with no FIFO timeout and no verification failure (one page
+and four pages, each after an erase).  The same driver serves the web
+upgrade, so the web path uses the same two fixes.
+

@@ -25,6 +25,7 @@
 #define NFI_DATAR               0x54
 #define NFI_PIO_DIRDY           0x58
 #define NFI_STA                 0x60
+#define NFI_FIFOSTA             0x64
 #define NFI_ADDRCNTR            0x70
 #define NFI_CSEL                0x90
 
@@ -393,16 +394,37 @@ static uint64_t mt7621_nfi_addr_row(MT7621State *s)
         }
         return s->nfi_row;
     }
-    if (s->nfi_addr_len >= 3) {
-        uint64_t row = s->nfi_addr[2];
+    /*
+     * Only the row bytes the medium actually needs are the row.  A driver
+     * may append a further byte to the stream (Breed's writer does: the
+     * observed 0x4000000 address arrives as 00 00 00 80 0f), and using it
+     * as a third row byte turned page 0x8000 into 0x0f8000 - out of the
+     * chip, so the program was silently skipped and its verify failed.
+     * A 128 MiB / 2 KiB device has 65536 pages and therefore a two-byte
+     * row; the extra byte is not part of the address.
+     */
+    {
+        unsigned row_bytes = 3;
 
-        if (s->nfi_addr_len > 3) {
-            row |= (uint64_t)s->nfi_addr[3] << 8;
+        if (s->nand && s->nand_stride) {
+            uint64_t pages = (s->nand_size + s->nand_stride - 1) /
+                             s->nand_stride;
+
+            row_bytes = 1;
+            while (row_bytes < 3 &&
+                   ((uint64_t)1 << (8 * row_bytes)) < pages) {
+                row_bytes++;
+            }
         }
-        if (s->nfi_addr_len > 4) {
-            row |= (uint64_t)s->nfi_addr[4] << 16;
+        if (s->nfi_addr_len >= 2 + row_bytes) {
+            uint64_t row = 0;
+            unsigned i;
+
+            for (i = 0; i < row_bytes; i++) {
+                row |= (uint64_t)s->nfi_addr[2 + i] << (8 * i);
+            }
+            s->nfi_row = row;
         }
-        s->nfi_row = row;
     }
     return s->nfi_row;
 }
@@ -1005,6 +1027,16 @@ static uint64_t mt7621_nfi_read(void *opaque, hwaddr addr, unsigned size)
         break;
     case NFI_STA:
         val = 0;
+        break;
+    case NFI_FIFOSTA:
+        /*
+         * FIFO status.  Bit 14 is what Breed's NAND writer polls before it
+         * hands a word to DATAW ("NFI core FIFO write operation timed out"
+         * when it never sets).  The model has room for every word, so the
+         * write stage is always ready; the read stage is driven by
+         * PIO_DIRDY and the FDM/data ports, not by this register.
+         */
+        val = 0x4000;
         break;
     case NFI_ADDRCNTR:
         /* SEC_CNTR is bits 15:12; report all sectors transferred so the

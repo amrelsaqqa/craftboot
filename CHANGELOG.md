@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **mt7621: NAND writes from Breed's firmware upgrade work.**  The model
+  answered no `NFI_FIFOSTA` (0x64) read, so the writer's FIFO-ready wait
+  expired ("NFI core FIFO write operation timed out") before a page was
+  programmed; the register now reports the write stage ready.  Once writes
+  ran, the row was assembled from three bytes although a 128 MiB / 2 KiB
+  device needs two, so the writer's trailing address byte turned page
+  `0x8000` into `0xf8000` (out of the chip) and the program was skipped -
+  the row width now follows `nand_size / nand_stride`.  Verified with
+  `flash erase` + `flash write verify` on the 132 MiB die image.
+
 ## v0.5.0 — 2026-11-30
 
 A vendor image now installs, boots, logs in and survives reboots from SPI
