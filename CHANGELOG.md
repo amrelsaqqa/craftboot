@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- **mt7621: a late GIC VP deadline is delivered once, not dropped.**  The
+  64-bit compare path disarmed deadlines at or behind the counter; Linux's
+  `gic_next_event()` verifies its arm with a 32-bit signed comparison, so a
+  vCPU descheduled for 2.44 s of ticks could report success while the
+  deadline was already behind.  The VP then had no event, the guest stopped
+  petting the watchdog, and the reset landed mid-flash-write.  The fix
+  delivers the deadline at the next main-loop pass and remembers the
+  delivered value so the ISR's ack cannot re-fire it.  Verified against the
+  installed 7.25.2 image under host load (barked at 79.1 s before, 150 s
+  clean after).
+- **mt7621: the L1D model is retired at the kernel hand-off.**  The model is
+  a bootloader shim (Breed at `Dl=4`); retiring it on the first secondary-VP
+  access left a single-vCPU guest paying the forced TLB slow path for its
+  whole life.  Login on the installed image is now 12-13 s (18.5 s before).
+- **mt7621: removed the A/B knobs this work made unnecessary**
+  (`MT7621_NO_SYSTICK`, `_NO_CMGIC`, `_VPS`, `_NO_WDT_RESET`, `_NO_RESET`,
+  `MT7621_GICTIMER_LEGACY`).  The watchdog always resets when the guest stops
+  petting.
+- **`net-ping.sh`**: enforces a 40 s boot-to-bridge budget by default, accepts
+  either bridge-up message, fails early when QEMU dies, and only kills the
+  QEMU it started.
+- **docs**: `model-quirks.md` §20 now records the actual cause and evidence
+  (the "half the expiries" hypothesis was wrong; expiries are on time).
+
 ## v0.4.0 — 2026-11-22
 
 The MT7621 machine now runs the *installed* system end to end: netinstall over

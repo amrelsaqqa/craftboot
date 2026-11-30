@@ -2072,8 +2072,9 @@ The machine already latches the bootloader -> kernel hand-off, so
 flushed as the kernel starts.  A bootloader never reaches that point, so
 Breed keeps the model.  A reset re-installs it for the next boot.
 
-Measured on the installed vendor image: login prompt at **12.1 s** (18.5 s
-with per-secondary-CPU retirement, 14.5 s with the model disabled outright).
+Measured on the installed vendor image: login prompt at **12-13 s** (12.1 s
+best of the idle runs; 18.5 s with per-secondary-CPU retirement, 14.5 s with
+the model disabled outright).
 The slow path is not forced past the hand-off.
 
 The knobs this work made unnecessary are removed: `MT7621_NO_SYSTICK`,
@@ -2088,7 +2089,7 @@ relies on it.
   `vp1` frozen as above.  Post-fix, the same image under the same load ran
   150 s with **zero** barks, and `MT7621_GICTIMERLOG=1` showed the late
   deadlines arriving (`LATE ... lag=48128us`, then normal arming).
-* Idle boot to `hEX Login:`: 12.1 s, 20 watchdog pets over 75 s, no bark.
+* Idle boot to `hEX Login:`: 12-13 s, 20 watchdog pets over 75 s, no bark.
 * B70 die dumps (`full.bin`, `full-6.6.bin`) still reach Breed's
   `Boot and Recovery Environment`/`Board: HiWiFi HC5962 (B70)` and boot the
   Linux 6.6 image to `br-lan` forwarding.  With the machine otherwise idle,
