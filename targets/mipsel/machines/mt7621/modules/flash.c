@@ -129,8 +129,18 @@ static const SpiNorOps mt7621_nor_ops = {
  * one stream -- a second RDID then reads as zeroes because the die is still
  * in the middle of the first reply.
  */
-static bool mt7621_spi_holds_cs(MT7621State *s)
+static bool mt7621_spi_holds_cs(MT7621State *s, bool morebuf)
 {
+    /*
+     * Only the MOREBUF interface can continue a transfer.  The legacy one
+     * (TRANS byte count, command word in OPCODE) always carries a complete
+     * command, which is what the bootloader and RouterOS's netinstaller use,
+     * so it is never a continuation even if MORE_BUFMODE was left set by
+     * whoever drove the controller before them.
+     */
+    if (!morebuf) {
+        return false;
+    }
     return (s->spi_regs[SPI_MASTER / 4] & SPI_MASTER_MORE_BUF) != 0;
 }
 
@@ -184,7 +194,7 @@ static void mt7621_spi_exec(MT7621State *s)
     }
     total = cmd_len + mosi_len;
 
-    if (!mt7621_spi_holds_cs(s)) {
+    if (!mt7621_spi_holds_cs(s, morebuf)) {
         /* Self-contained transfer: the controller frames it with CS. */
         spi_nor_die_cs(&s->spi_die, true);
     }
@@ -206,7 +216,7 @@ static void mt7621_spi_exec(MT7621State *s)
         fifo[i] = miso[i];
     }
 
-    if (!mt7621_spi_holds_cs(s)) {
+    if (!mt7621_spi_holds_cs(s, morebuf)) {
         spi_nor_die_cs(&s->spi_die, false);
     }
 
