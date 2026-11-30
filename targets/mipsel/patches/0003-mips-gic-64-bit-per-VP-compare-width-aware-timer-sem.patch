@@ -1,7 +1,7 @@
-From 3401287bf2fa35f7a2a6d6f557ff45aab172a886 Mon Sep 17 00:00:00 2001
+From caf5e4b88ab2df5492a6d6b5f0e1564e13fb2140 Mon Sep 17 00:00:00 2001
 From: Amr Elsaqqa <amrelsaqqa@hotmail.com>
 Date: Thu, 12 Nov 2026 16:46:50 +0200
-Subject: [PATCH 3/3] mips-gic: 64-bit per-VP compare, width-aware timer
+Subject: [PATCH 04/13] mips-gic: 64-bit per-VP compare, width-aware timer
  semantics
 
 * GIC_VP_COMPARE_HI is now readable/writable and the deadline is stored as a

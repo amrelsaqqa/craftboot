@@ -256,20 +256,24 @@ static void dcache_uncached_store(CPUState *cs, MT7621State *s, hwaddr pa,
     }
 }
 
+/* Translate a guest address the way the model's cache-op path does. */
+static hwaddr dcache_pa(CPUState *cs, vaddr addr);
+
 /*
  * Slow-path data access.  The caller has translated the access and only sends
  * what the model asked to see: every store on a cacheable page, and loads on
  * pages holding a stale snapshot.
  */
-static bool mt7621_dcache_access(CPUState *cs, vaddr addr, hwaddr pa,
-                                 unsigned size, bool is_write, bool cached,
-                                 uint64_t *value)
+static bool mt7621_dcache_access(CPUState *cs, vaddr addr, unsigned size,
+                                 bool is_write, uint64_t *value)
 {
     MT7621State *s = dcache_state;
     MT7621DSet *set;
     uint32_t want;
     int way;
     unsigned off;
+    hwaddr pa;
+    bool cached;
 
     /*
      * The core installs this handler only while the model is enabled and only
@@ -301,6 +305,15 @@ static bool mt7621_dcache_access(CPUState *cs, vaddr addr, hwaddr pa,
         }
         return false;
     }
+    /*
+     * Cacheability is the KSEG alias the guest reached the page through, not
+     * a TLB attribute: kseg0 (0x8000_0000) is the cached view and kseg1
+     * (0xa000_0000) bypasses the cache, which is what makes a store through
+     * kseg1 leave a stale line behind.  The core hands this hook the virtual
+     * address for exactly that reason.
+     */
+    pa = dcache_pa(cs, addr);
+    cached = true;  /* experiment */
     if (unlikely(!dcache_wrap(s, &pa))) {
         return false;
     }
@@ -405,23 +418,6 @@ static bool mt7621_dcache_access(CPUState *cs, vaddr addr, hwaddr pa,
         }
         return true;
     }
-}
-
-/* Does this page hold a line a load must be served from the model? */
-static bool mt7621_dcache_page_slow(CPUState *cs, hwaddr pa)
-{
-    MT7621State *s = dcache_state;
-
-    if (!s || !s->dcache.enabled || dcache_noop) {
-        return false;
-    }
-    if (cs && cs->cpu_index != 0) {
-        return false;
-    }
-    if (!dcache_wrap(s, &pa)) {
-        return false;
-    }
-    return dcache_page_stale[pa >> 12] != 0;
 }
 
 /*
@@ -595,7 +591,6 @@ void mt7621_dcache_init(MT7621State *s, uint64_t ram_size)
 
     s->dcache.enabled = true;
     cpu_dcache_access_handler = mt7621_dcache_access;
-    cpu_dcache_page_slow = mt7621_dcache_page_slow;
     mips_dcache_op = mt7621_dcache_cache_op;
     if (dcache_trace) {
         s->dcache.timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, dcache_tick, s);

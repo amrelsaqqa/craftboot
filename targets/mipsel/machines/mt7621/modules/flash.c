@@ -40,6 +40,14 @@
 
 static const uint8_t mt7621_spi_id[3] = { 0xef, 0x40, 0x18 };
 
+/*
+ * Diagnostics, resolved once.  These used to be getenv() calls in the
+ * per-byte path, which on a 16 MiB netinstall is sixteen million lookups --
+ * far more than the modelling itself.
+ */
+static bool nor_wrlog;
+static bool nor_spilog;
+
 /* MT7621_SPI_JEDEC=0xef4018: override the RDID bytes (identity probing). */
 static void mt7621_spi_jedec(uint8_t out[3])
 {
@@ -75,7 +83,7 @@ static void mt7621_nor_write(void *opaque, uint32_t addr, uint8_t val)
     if (!s->flash || addr >= s->flash_size) {
         return;
     }
-    if (getenv("MT7621_WRLOG")) {
+    if (nor_wrlog) {
         static int budget = 16;
 
         if (s->flash[addr] != 0xff && budget-- > 0) {
@@ -97,7 +105,7 @@ static void mt7621_nor_erase(void *opaque, uint32_t addr, uint32_t len)
         len = s->flash_size;            /* chip erase */
         addr = 0;
     }
-    if (getenv("MT7621_WRLOG")) {
+    if (nor_wrlog) {
         fprintf(stderr, "spi: erase %06x len %06x\n", addr, len);
     }
     if ((uint64_t)addr + len <= s->flash_size) {
@@ -107,7 +115,7 @@ static void mt7621_nor_erase(void *opaque, uint32_t addr, uint32_t len)
 
 static void mt7621_nor_command(void *opaque, uint8_t cmd)
 {
-    if (getenv("MT7621_WRLOG")) {
+    if (nor_wrlog) {
         fprintf(stderr, "spi: command %s (0x%02x)\n",
                 spi_nor_die_cmd_name(cmd), cmd);
     }
@@ -220,7 +228,7 @@ static void mt7621_spi_exec(MT7621State *s)
         spi_nor_die_cs(&s->spi_die, false);
     }
 
-    if (getenv("MT7621_SPILOG")) {
+    if (nor_spilog) {
         fprintf(stderr, "spi: exec trans=%08x more=%08x op=%08x "
                 "cmd_len=%u mosi_len=%u rx_len=%u rx0=%02x%02x%02x%02x\n",
                 trans, morebuf, opcode, cmd_len, mosi_len, rx_len,
@@ -260,7 +268,7 @@ static void mt7621_spi_write(void *opaque, hwaddr addr, uint64_t val,
         qemu_log_mask(LOG_UNIMP, "mt7621: spi write %03x <- %08x\n",
                       (unsigned)off, (uint32_t)val);
     }
-    if (getenv("MT7621_SPILOG") &&
+    if (nor_spilog &&
         (off <= SPI_DATA0 + 0x18 || off == SPI_MASTER ||
          off == SPI_MOREBUF || off == SPI_POLAR)) {
         fprintf(stderr, "spi: reg %03x <- %08x\n",
@@ -329,6 +337,8 @@ void mt7621_spi_init(MT7621State *s)
     if (s->board == MT7621_BOARD_LG_GAPM7200) {
         return;
     }
+    nor_wrlog = mt7621_flag("MT7621_WRLOG");
+    nor_spilog = mt7621_flag("MT7621_SPILOG");
     {
         uint8_t id[3];
 

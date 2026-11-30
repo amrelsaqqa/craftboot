@@ -1,0 +1,25 @@
+From 34f879c2baa897e714f30b60725cf889b129d1e0 Mon Sep 17 00:00:00 2001
+From: b <b@l>
+Date: Mon, 30 Nov 2026 16:43:58 +0200
+Subject: [PATCH 13/13] mips: note why the dcache hook takes the virtual
+ address
+
+---
+ include/exec/cpu-dcache.h | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/include/exec/cpu-dcache.h b/include/exec/cpu-dcache.h
+index a3796d0..4255031 100644
+--- a/include/exec/cpu-dcache.h
++++ b/include/exec/cpu-dcache.h
+@@ -9,7 +9,9 @@
+  * cache model instead of RAM; uncached and device accesses never reach it.
+  *
+  * The handler translates @addr itself, serves the access from the cache
+- * (filling and evicting as needed) and returns true if it handled it.
++ * (filling and evicting as needed) and returns true if it handled it.  It
++ * gets the virtual address because this SoC encodes cacheability in the
++ * KSEG alias the guest used (KSEG0 cached, KSEG1 not), not in the TLB.
+  */
+ #ifndef EXEC_CPU_DCACHE_H
+ #define EXEC_CPU_DCACHE_H

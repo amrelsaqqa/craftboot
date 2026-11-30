@@ -1,7 +1,7 @@
-From c59ce9b5e5b8a06328702c0dcac93c302686fe43 Mon Sep 17 00:00:00 2001
+From ab5789342b84d5fd1368ddd1bca608635f864db8 Mon Sep 17 00:00:00 2001
 From: Amr Elsaqqa <amrelsaqqa@hotmail.com>
 Date: Sat, 14 Nov 2026 18:44:26 +0200
-Subject: [PATCH] mt7621: add the base machine hook
+Subject: [PATCH 05/13] mt7621: add the base machine hook
 
 CONFIG_MT7621, the machine file and the subdirectory that holds the generated
 module list.  The modules themselves are added by hw/mips/mt7621/meson.build,

@@ -1,8 +1,11 @@
 # Machine mt7621 — applied after the target series, in this order.
 # 'make TARGET=mipsel check-patches' proves they apply to a pristine checkout.
-targets/mipsel/machines/mt7621/patches/0001-hw-mips-mt7621-base-hook.patch
-targets/mipsel/machines/mt7621/patches/0002-mt7621-bring-up-tracing-in-the-MIPS-core.patch
-targets/mipsel/machines/mt7621/patches/0003-mt7621-syslog-trace.patch
-targets/mipsel/machines/mt7621/patches/0004-mt7621-cachelog.patch
-targets/mipsel/machines/mt7621/patches/0005-mt7621-data-cache-model.patch
-targets/mipsel/machines/mt7621/patches/0006-mt7621-1004kc-mt-bring-up.patch
+targets/mipsel/machines/mt7621/patches/0005-mt7621-add-the-base-machine-hook.patch
+targets/mipsel/machines/mt7621/patches/0006-mt7621-bring-up-tracing-in-the-MIPS-core.patch
+targets/mipsel/machines/mt7621/patches/0007-mt7621-syscall-tracing-MT7621_SYSLOG.patch
+targets/mipsel/machines/mt7621/patches/0008-mt7621-cache-op-logging-MT7621_CACHLOG.patch
+targets/mipsel/machines/mt7621/patches/0009-mt7621-model-the-1004Kc-L1-data-cache.patch
+targets/mipsel/machines/mt7621/patches/0010-mt7621-keep-the-data-cache-coherent-with-ll-sc.patch
+targets/mipsel/machines/mt7621/patches/0011-mt7621-force-the-slow-path-for-real-and-decide-cache.patch
+targets/mipsel/machines/mt7621/patches/0012-mt7621-1004Kc-MT-bring-up-CP0-compare-via-GIC-local-.patch
+targets/mipsel/machines/mt7621/patches/0013-mips-note-why-the-dcache-hook-takes-the-virtual-addr.patch

@@ -1,7 +1,8 @@
-From d9ca10bec15168e64bdf0bc18af7e84ead63e4b0 Mon Sep 17 00:00:00 2001
+From ee96b437c3f6ce5e725ebf4fb2fd8109751f4864 Mon Sep 17 00:00:00 2001
 From: mt7621 model <model@local>
 Date: Sun, 22 Nov 2026 19:55:01 +0200
-Subject: [PATCH] mt7621: 1004Kc MT bring-up; CP0 compare via GIC local timer
+Subject: [PATCH 12/13] mt7621: 1004Kc MT bring-up; CP0 compare via GIC local
+ timer
 
 The 1004Kc core is 2 VPEs x 1 TC, and Linux (CONFIG_MIPS_MT_SMP + CPS)
 brings the second VPE of each core up with cps-vec's mttc0 sequence.  Three
