@@ -1,37 +1,161 @@
 # Changelog
 
-## Unreleased
+## v0.5.0 — 2026-11-30
 
-- **mt7621: a late GIC VP deadline is delivered once, not dropped.**  The
-  64-bit compare path disarmed deadlines at or behind the counter; Linux's
-  `gic_next_event()` verifies its arm with a 32-bit signed comparison, so a
-  vCPU descheduled for 2.44 s of ticks could report success while the
-  deadline was already behind.  The VP then had no event, the guest stopped
-  petting the watchdog, and the reset landed mid-flash-write.  The fix
-  delivers the deadline at the next main-loop pass and remembers the
-  delivered value so the ISR's ack cannot re-fire it.  Verified against the
-  installed 7.25.2 image under host load (barked at 79.1 s before, 150 s
-  clean after).
-- **mt7621: the L1D model is retired at the kernel hand-off.**  The model is
-  a bootloader shim (Breed at `Dl=4`); retiring it on the first secondary-VP
-  access left a single-vCPU guest paying the forced TLB slow path for its
-  whole life.  Login on the installed image is now 12-13 s (18.5 s before).
-- **mt7621: removed the A/B knobs this work made unnecessary**
-  (`MT7621_NO_SYSTICK`, `_NO_CMGIC`, `_VPS`, `_NO_WDT_RESET`, `_NO_RESET`,
-  `MT7621_GICTIMER_LEGACY`).  The watchdog always resets when the guest stops
-  petting.
-- **`net-ping.sh`**: enforces a 40 s boot-to-bridge budget by default, accepts
-  either bridge-up message, fails early when QEMU dies, and only kills the
-  QEMU it started.
-- **docs**: `model-quirks.md` §20 now records the actual cause and evidence
-  (the "half the expiries" hypothesis was wrong; expiries are on time).
+RouterOS 7.25.2 now installs, boots, logs in and survives reboots from SPI
+on the MT7621 machines, Breed still boots on both NAND boards (B70 and LG
+GAPM-7200), and the machine no longer resets itself under host load.  Most
+of the release went into two defects that looked like guest bugs: a late GIC
+VP deadline that the model dropped, and GIC state that survived a warm reset
+and wedged the next guest in an interrupt it could never acknowledge.  A
+7.25.2 boot reaches its login prompt in 12-13 s (45 s at the start of the
+cycle, 18.5 s after the cache model stopped taxing the kernel), and a B70 /
+Linux 6.6 image reaches `br-lan` forwarding in 38.9 s.
 
-- **mt7621/LG: warm reboots no longer stall in Breed's NAND scan.**  The GIC
-  reset stored only the low half of the VP compare, so `0xN_ffffffff` was
-  armed instead of the all-ones sentinel; its expiry held local 1 pending and
-  IP2 asserted, and the next guest (Breed) could not acknowledge it.  Reset
-  the high half, the timer map and the CPU pins, cancel every CPU's stale
-  CP0 QEMU timer, and flush the TLBs when the L1D model is re-armed.
+### RouterOS 7.25.2 and the MT7621 machine
+
+- **Four vCPUs by default.**  The kernel's device tree declares the 1004Kc's
+  2 cores x 2 TCs and brings all four up; the machine was creating QEMU's
+  default single vCPU, so `smp_call_function_many()` waited for CPUs that
+  never started and the hung-task watchdog panicked.  `default_cpus` is 4 now
+  (`-smp` still overrides).
+- **The watchdog block answers sub-word accesses.**  RouterOS reads TMR1CTL
+  with an `lhu`, ORs in the enable bit and writes the word back; the block
+  accepted 4-byte accesses only, so that load was a data bus error (ExcCode 7)
+  and the kernel panicked ~7.7 s in, then failed to write RouterBOOT's soft
+  config.  The ops now take 1..4 byte accesses with proper lane merging.
+- **Page programs continue across the driver's 36-byte FIFO bursts.**
+  `spi-mt7621` holds chip select and feeds a 256-byte page in 4+32 then 36+36
+  byte windows; the model parsed every burst as a new command, executed the
+  payload as opcodes and shifted the page by four bytes per burst.  A program
+  now stays open across bursts until CS deasserts (or another command), with
+  the first window's data half written at the command address.
+- **A card-less SD/MMC host.**  RouterOS loads `mtk_sd` and spins on
+  `MSDC_CFG` bit 7 (clock stable) until the watchdog panics; the model was
+  missing, so an unassigned read returned zero.  The new 0x4000 register file
+  reports CKSTB, CDSTS for an empty slot, self-clears the FIFO flush bit
+  (otherwise `msdc_init_hw()` burns its whole retry budget) and never fakes a
+  completion.
+- **xHCI and IPPC are mapped as devices.**  They were added to the 1 MiB
+  peripheral container at offsets outside its extent, so the block was
+  unreachable and a read landed in the DDR alias.  Both windows are mapped at
+  the device tree's addresses now, and HCSPARAMS1 has the spec field order
+  (MaxSlots[7:0], MaxIntrs[15:8], MaxPorts[30:24]); RouterOS registers both
+  roothubs and starts the controller.
+- **The L1D model is the array-based generation again.**  A real 4-way
+  write-through cache with data per line, fills and writebacks is what Breed
+  needs at `Dl=4`; the tag-only "stale snapshot" generation broke its
+  allocator.  The model retires on the first secondary-VP access (one table
+  cannot describe four cores), re-arms on reset, and is retired at the kernel
+  hand-off so a kernel - including a single-vCPU one - never pays the forced
+  TLB slow path.
+
+### SPI NOR
+
+- **The die is shared** (`targets/common/spi-nor.[ch]`): command decoding,
+  address phases, status/WIP, page wrap, 4-byte address mode, RDID/RDUID,
+  chip erase, driven one byte per SPI clock.  A machine supplies only its
+  controller and its storage callbacks.  mt7621 is converted; ipq4019 still
+  carries its own copy pending the three write-policy moves (write-enable
+  gating, block protection, SR2 failure flags), which is the remaining step
+  before the two machines cannot drift.
+- **The mt7621 controller is modelled as the wire, not the bursts.**  The
+  die sees a command byte, three address bytes (four for fast read), then
+  read/program/status/RDID phases; a page program wraps inside its page and
+  burst boundaries are invisible.  Legacy transfers (the booter and the
+  netinstaller) are always self-contained; only a MOREBUF transfer can
+  continue a chip-select session, so a stray `MORE_BUFMODE` cannot swallow a
+  legacy command.
+- **Persistence semantics.**  `MT7621_FLASH_SAVE` now loads an existing image
+  at start (it mirrors the ARM machine's backing store) and writes changes
+  out; an install survives a cold start instead of only a warm reset.
+- **Diagnostics left the hot path.**  The per-byte `getenv` in both machines'
+  SPI layers is resolved once, and the ARM write path defers its `pwrite`s to
+  a dirty range flushed per command (a 16 MiB image used to cost sixteen
+  million syscalls).
+
+### Timers, watchdog and reset
+
+- **A late GIC VP deadline is delivered once.**  The 64-bit compare path
+  disarmed any deadline at or behind the counter.  Linux's `gic_next_event()`
+  verifies its arm with a 32-bit signed comparison, so a vCPU descheduled for
+  2.44 s of ticks reports success while the deadline is already behind; the
+  VP then had no event, the guest stopped petting the watchdog, and the reset
+  landed in the middle of a flash write.  The model delivers the missed
+  deadline at the next main-loop pass and remembers the delivered compare so
+  the ISR's same-value ack cannot re-fire it.  32-bit counter mode keeps its
+  wrap semantics.  Measured on the installed image under a 20-hog host load:
+  bark at 79.1 s before, zero barks in 150 s after, with the frozen `vp1`
+  (`pending=0`, compare 11.37 s behind) visible in the bark dump.
+- **GIC state no longer survives a warm reset.**  `gic_reset()` stored only
+  `COMPARE_LO = 0xffffffff` and left the previous guest's high half, so
+  `0xN_ffffffff` was armed instead of the all-ones "not programmed"
+  sentinel; its expiry held local 1 pending, `compare_map` routed it to IP2,
+  and Breed (which never acknowledges that line) spun in an interrupt/`eret`
+  loop - the LG board stalled at `NAND: Scanning for bad blocks` on every
+  warm reboot.  The reset now writes `COMPARE_HI = 0` first, resets
+  `GIC_VPE_TIMER_MAP`, re-evaluates every CPU input pin after clearing
+  pending, clears the gictimer `delivered` marker, cancels every CPU's stale
+  CP0 QEMU timer, and flushes the TLBs when the L1D model is re-armed.
+- **The 1004Kc GIC counter is 64-bit and its per-VP compare is 64-bit.**
+  `GIC_SH_CONFIG.COUNTERBITS` is a machine property (`counter-bits=8`), the
+  compare HI register is readable/writable, and the timer follows the counter
+  width.  `MT7621_GIC_FREQ` remains an experiment knob; the default is the
+  board's 880 MHz.
+- **The watchdog always resets when the guest stops petting.**  The
+  `MT7621_NO_WDT_RESET` / `MT7621_NO_RESET` holds are gone; `/system reboot`
+  can rely on the hardware contract again.  The bark dump now prints every
+  CPU's CP0 Count/Compare/Status and every VP's pending compare, which is what
+  made the frozen VP visible in one run instead of looking like a guest
+  stall.
+
+### Build, tests and documentation
+
+- **Machine destinations are derived from the machine name.**  A source no
+  longer states where it lands; `tools/machine-dest.sh` derives
+  `hw/<arch>/<machine>.c` for the machine file and
+  `hw/<arch>/<machine>/<file>` for modules, so two machines can share a
+  basename without overwriting and a machine cannot be pointed at another's
+  directory.  `tools/machine-copy.sh` is the only copier, and
+  `tests/build-layout.sh` pins the rule (unit cases, duplicate refusal,
+  uniqueness across the real trees).
+- **The patch series is exported from the tree that builds and passes.**
+  `make check-patches` applies all target and machine patches to a pristine
+  v10.2.2, and a clean `prep` + `build` reproduces the tested binary; the
+  stale-hook generation that made a clean build lose the cache model cannot
+  come back silently.
+- **`net-ping.sh`** accepts both kernel bridge-up messages, reports the
+  boot-to-bridge time, enforces `READY_BUDGET=40` by default, fails early if
+  QEMU dies, and kills only the QEMU it started (never `pkill` by binary
+  name).
+- **ipq4019 board data.**  Empty sockets no longer read link down unless the
+  backend is behind them (RouterBOOT's 30 s PHY self-test is gone), the
+  default bridge port is 2 so RouterOS's ether3/RouterBOOT netinstall work,
+  and a flooded frame keeps its DSA egress bitmap (one copy on the wire, not
+  one per port - netinstall-cli no longer sees five keys).
+- **Documentation**: `model-quirks.md` §19 (7.25 bring-up, the SD controller
+  behind the panic, the warm-reset re-arm), §19.7/§19.7a (the SPI rebuild and
+  the two cache generations), §20 (the late VP deadline, with the evidence
+  that the earlier "half the expiries" reading was wrong) and §21 (the LG
+  warm reboot); `docs/machines.md` records the derived-destination rule and
+  the `clean` / `prep` cycle.
+
+### Removed
+
+`MT7621_NO_SYSTICK`, `MT7621_NO_CMGIC`, `MT7621_VPS`,
+`MT7621_NO_WDT_RESET`, `MT7621_NO_RESET` and `MT7621_GICTIMER_LEGACY`.
+They were A/B or hold knobs for defects that are now fixed; the watchdog,
+the CM GIC advertisement and the 2-VPs-per-core topology are unconditional.
+
+### Known limits
+
+- Host load still stretches guest time: the 40 s bridge budget is met at
+  38.9 s with an otherwise idle host, and a heavy host can starve the vCPUs
+  (18.6 s for the same userspace phase with three guests sharing it).
+- The NFI ECC engine remains a stub (images written in the emulator carry
+  `0xff` ECC and are emulator-only).
+- The ipq4019 changes in this release are compile-verified; there is no
+  ipq4019 dump on this machine to boot-test them through a write.
 
 ## v0.4.0 — 2026-11-22
 
