@@ -65,9 +65,6 @@ void mt7621_systick_reset(MT7621State *s)
 void mt7621_systick_set_pending(MT7621State *s, bool pending)
 {
     s->systick_pending = pending;
-    if (getenv("MT7621_NO_SYSTICK")) {
-        return;                     /* bring-up probe: no GIC input at all */
-    }
     qemu_set_irq(s->systick_irq, pending);
 }
 

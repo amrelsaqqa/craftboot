@@ -304,21 +304,12 @@ void mt7621_cm_reset(MT7621State *s)
      * GCR_CONFIG.PCORES is "cores minus one".  The 1004K core is 2-way
      * multithreaded, so 4 VPs is 2 cores x 2 VPs, not 4 cores: the kernel
      * groups VPs into cores from this count and from GCR_Cx_CONFIG.PVPE.
-     * MT7621_VPS=1 restores the old one-VP-per-core view for A/B.
      */
     {
-        const char *v = getenv("MT7621_VPS");
-        unsigned vps = v ? (unsigned)atoi(v) : 2;
-        unsigned ncores;
+        unsigned vps = MIN(2u, s->ncpus);
+        unsigned ncores = s->ncpus / vps;
 
-        if (vps < 1) {
-            vps = 1;
-        }
-        if (vps > s->ncpus) {
-            vps = s->ncpus;
-        }
         s->cm_vps = vps;
-        ncores = s->ncpus / vps;
         s->cm_regs[(MT7621_GCR_OFF + GCR_CONFIG) / 4] =
             (ncores > 1 ? ncores - 1 : 0);
     }
@@ -333,18 +324,16 @@ void mt7621_cm_reset(MT7621State *s)
     s->cm_regs[(MT7621_GCR_OFF + GCR_CPC_STATUS) / 4] = 0x00000001;
 
     /*
-     * The (legacy) GIC is advertised through the CM by default: Linux 5.6's
+     * The (legacy) GIC is advertised through the CM: Linux 5.6's
      * mips_cps_init() insists on CM_GCR_GIC_STATUS.EX before it registers its
      * SMP ops, and without it the kernel dies on the first indirect call.
      * RouterBOOT used to jump through a bogus pointer when this was set, but
      * that was the missing SMP model, not the advertisement; both boards boot
-     * with it on.  MT7621_NO_CMGIC=1 restores the old behaviour.
+     * with it on.
      */
-    if (!mt7621_flag("MT7621_NO_CMGIC")) {
-        s->cm_regs[(MT7621_GCR_OFF + GCR_GIC_STATUS) / 4] = 0x00000001;
-        s->cm_regs[(MT7621_GCR_OFF + GCR_GIC_BASE) / 4] =
-            (MT7621_GIC_BASE & 0x3fff8000) | 0x1;
-    }
+    s->cm_regs[(MT7621_GCR_OFF + GCR_GIC_STATUS) / 4] = 0x00000001;
+    s->cm_regs[(MT7621_GCR_OFF + GCR_GIC_BASE) / 4] =
+        (MT7621_GIC_BASE & 0x3fff8000) | 0x1;
     /*
      * MT7621_UP=1 reports a single core (no secondary bring-up).  PCORES is
      * "cores minus one" (mips_cps_numcores() adds one back), so a single

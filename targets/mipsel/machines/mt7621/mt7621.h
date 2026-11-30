@@ -276,10 +276,10 @@ struct MT7621State {
     MemoryRegion flash_mr;
     bool spi_nor;
     /*
-     * L1 data cache model (MT7621_DCACHE=1): a real 32 KiB 4-way write-through
-     * cache, sized from Config1, that serves every cacheable data access.
+     * L1 D-cache model: a real 32 KiB 4-way write-through cache, sized from
+     * Config1, that serves every cacheable data access.  Installed for the
+     * bootloader and retired at the kernel hand-off.
      */
-    /* L1 D-cache model: a real 32 KiB 4-way write-through cache */
     struct {
         bool enabled;
         unsigned line_size, line_shift, nsets;
@@ -392,6 +392,7 @@ extern const MemoryRegionOps mt7621_reg_ops;
 
 /* modules/dcache.c */
 void mt7621_dcache_init(MT7621State *s);
+void mt7621_dcache_retire(MT7621State *s);
 void mt7621_dcache_reset(MT7621State *s);
 void mt7621_dcache_cache_op(CPUState *cs, vaddr addr, unsigned type,
                             unsigned op);

@@ -73,12 +73,8 @@ static void mt7621_wdt_expire(void *opaque)
      * The watchdog resets the SoC when it is enabled and the guest stops
      * petting it - that is the hardware contract, and RouterOS relies on it:
      * /system reboot stops petting and waits for the board to reset.  The
-     * installed system pets every 2 s with a 15 s timeout (MT7621_WDTLOG), so
+     * installed system pets every 4 s with a 15 s timeout (MT7621_WDTLOG), so
      * a healthy guest never trips it.
-     *
-     * MT7621_NO_WDT_RESET=1 (or MT7621_NO_RESET=1) turns the reset into a
-     * warning for A/B; it used to be the default, which made /system reboot
-     * hang forever instead of resetting.
      */
     /*
      * A bark means the guest stopped petting for a full period.  Record what
@@ -94,20 +90,45 @@ static void mt7621_wdt_expire(void *opaque)
             if (!cs) {
                 continue;
             }
+            CPUMIPSState *env = cpu_env(cs);
+
             fprintf(stderr, "mt7621: wdt bark: cpu%d halted=%d irq=0x%x "
-                    "pc=%08x ra=%08x\n", i, cs->halted,
-                    cs->interrupt_request,
-                    (unsigned)cpu_env(cs)->active_tc.PC,
-                    (unsigned)cpu_env(cs)->active_tc.gpr[31]);
+                    "pc=%08x ra=%08x count=%08x compare=%08x status=%08x\n",
+                    i, cs->halted, cs->interrupt_request,
+                    (unsigned)env->active_tc.PC,
+                    (unsigned)env->active_tc.gpr[31],
+                    (unsigned)env->CP0_Count,
+                    (unsigned)env->CP0_Compare,
+                    (unsigned)env->CP0_Status);
+        }
+        if (s->gic) {
+            MIPSGICState *gic = MIPS_GIC(s->gic);
+            MIPSGICTimerState *gt = gic->gic_timer;
+
+            if (gt) {
+                uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+                uint64_t freq = mips_gictimer_get_freq(gt);
+                uint64_t cnt = gt->countstop ? gt->sh_counter :
+                    gt->sh_counter + muldiv64(now, freq,
+                                              NANOSECONDS_PER_SECOND);
+
+                for (i = 0; i < gt->num_vps && i < MT7621_MAX_CPUS; i++) {
+                    int64_t left = (int64_t)(gt->vptimers[i].compare - cnt);
+
+                    fprintf(stderr, "mt7621: timer vp%d pending=%d compare=%016"
+                            PRIx64 " cnt=%016" PRIx64 " left=%" PRId64 "us "
+                            "mask=%08x tmap=%08x pend=%08x\n",
+                            i, timer_pending(gt->vptimers[i].qtimer),
+                            gt->vptimers[i].compare, cnt,
+                            left * 1000000 / (int64_t)freq,
+                            gic->vps[i].mask, gic->vps[i].timer_map,
+                            gic->vps[i].pend);
+                }
+            }
         }
     }
-    warn_report("mt7621: watchdog expired at t=%lldms%s",
-                (long long)(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1000000),
-                (!mt7621_flag("MT7621_NO_WDT_RESET") &&
-                 !mt7621_flag("MT7621_NO_RESET")) ? ", resetting" : "");
-    if (mt7621_flag("MT7621_NO_WDT_RESET") || mt7621_flag("MT7621_NO_RESET")) {
-        return;
-    }
+    warn_report("mt7621: watchdog expired at t=%lldms, resetting",
+                (long long)(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1000000));
     s->wdt_rst_cause = true;
     {
         mt7621_eth_quiesce(s);

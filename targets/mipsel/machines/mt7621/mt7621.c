@@ -174,11 +174,6 @@ static void mt7621_rstctl_write(void *opaque, hwaddr addr, uint64_t val,
                 }
             }
         }
-        if (getenv("MT7621_NO_RESET")) {
-            /* keep the machine frozen so the ring buffer can be read */
-            fprintf(stderr, "mt7621: guest requested a reset, holding\n");
-            return;
-        }
         mt7621_eth_quiesce(s);
         qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
     }
@@ -538,6 +533,15 @@ static void mt7621_poweroff_poll(void *opaque)
              */
             s->bl_timer_armed = false;
             s->handoff_done = true;
+            /*
+             * The L1D model is a bootloader shim (Breed's allocator needs
+             * it at Dl=4, a kernel does not).  Drop it - and the TLB's
+             * forced slow path with it - here, at the one boundary the
+             * machine can name, instead of waiting for a secondary CPU to
+             * touch memory.  A single-vCPU kernel would otherwise keep the
+             * tax for its whole life.
+             */
+            mt7621_dcache_retire(s);
             if (getenv("MT7621_ETHLOG") || getenv("MT7621_BOOTLOG")) {
                 fprintf(stderr, "mt7621: kernel hand-off at pc=%08x: frame "
                         "engine ownership changes (boot RX ring %08x dormant)\n",
@@ -985,10 +989,9 @@ void mt7621_cpu_hw_config(MT7621State *s, CPUMIPSState *env)
      * lg-gapm7200 died exactly that way (epc=0, BadVA=0, ExcCode 2, plus a
      * "smp_call_function_many from IRQ" warning on the way down).  Breed's
      * allocator needs the modelled cache at this line size, which is why the
-     * L1D model now defaults on for the whole machine (see
-     * mt7621_dcache_init); MT7621_DCACHE=0 restores the bare-TCG baseline.
-     * MT7621_DL=2 still forces the old 8-byte baseline for experiments, and
-     * MT7621_DCACHE=0 turns the model off.
+     * L1D model is installed for the bootloader and retired at the kernel
+     * hand-off (see mt7621_dcache_init/mt7621_dcache_retire);
+     * MT7621_DCACHE=0 restores the bare-TCG baseline for A/B.
      */
     /*
      * Debug knob only (the real part is Dl=4, i.e. 32-byte lines): override
@@ -1078,8 +1081,9 @@ static void mt7621_reset(void *opaque)
      *
      *   sysctl  first, because it latches a recorded watchdog reset cause
      *           into SYS_RSTSTAT before wdt_reset() drops the cause flag;
-     *   CM      next: the core/VPE geometry it reports comes from ncpus and
-     *           the MT7621_VPS knob, not from anything the guest wrote;
+     *   CM      next: the core/VPE geometry it reports comes from ncpus
+     *           and the 1004Kc's two VPs per core, not from anything the
+     *           guest wrote;
      *   systick last: its reset releases the GIC line, and the BootROM
      *           hand-over at the end of this function re-arms the counter.
      *

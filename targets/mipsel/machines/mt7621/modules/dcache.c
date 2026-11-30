@@ -59,12 +59,11 @@ static MT7621State *dcache_state;
 /*
  * One cache table describes one CPU.  RouterOS brings up four TCs and a load
  * on one core could be served a line, or a stale copy, that another core's
- * cache holds -- that is how a return address came back as zeros.  Retire the
- * model the moment a secondary runs: the bootloader (the reason it exists) is
- * single-CPU, so nothing that needs it loses it.  The retirement lasts for one
- * boot only -- a reset hands the CPU to a different guest.
+ * cache holds -- that is how a return address came back as zeros.  The model
+ * is a bootloader shim, so it is retired at the kernel hand-off (or as soon
+ * as a secondary runs, for a bootloader that starts one).  The retirement
+ * lasts for one boot only -- a reset hands the CPU to a different guest.
  */
-static bool dcache_smp_retired;
 static bool dcache_baseline;
 static bool dcache_trace;
 
@@ -157,6 +156,39 @@ static void dcache_store(MT7621State *s, hwaddr pa, uint8_t v)
 }
 
 /*
+ * Stop modelling *and* stop paying for it.  The hook also makes the MIPS TLB
+ * force every cacheable access through the slow path, so leaving it installed
+ * after the bootloader is done costs the guest three times its speed
+ * (measured: 45 s to login instead of 14) while modelling nothing - and a
+ * guest that slow takes long enough in a yaffs scan that its own 15 s
+ * watchdog bites, which is how a reset ends up in the middle of a flash
+ * write.
+ *
+ * The model is a bootloader shim: it exists because Breed's DMA allocator
+ * mis-handles the hardware Dl=4 line size.  The machine retires it at the
+ * kernel hand-off (mt7621.c), so the slow path is gone for the whole kernel,
+ * not just from the first secondary-CPU access; a bootloader that starts a
+ * second VP retires it here too.  A reset re-installs it for the next boot.
+ */
+void mt7621_dcache_retire(MT7621State *s)
+{
+    CPUState *cs = qemu_get_cpu(0);
+
+    if (!s || !s->dcache.enabled) {
+        return;
+    }
+    s->dcache.enabled = false;
+    cpu_dcache_access_handler = NULL;
+    mips_dcache_op = NULL;
+    if (cs) {
+        tlb_flush_all_cpus_synced(cs);
+    }
+    if (dcache_trace) {
+        fprintf(stderr, "mt7621: L1 data cache model retired\n");
+    }
+}
+
+/*
  * Slow-path data access hook.  Only called for data accesses to pages the
  * guest mapped as cacheable; the access may cross a line or a page, so it is
  * served byte by byte through the cache.
@@ -175,26 +207,8 @@ static bool mt7621_dcache_access(CPUState *cs, vaddr addr, unsigned size,
         return false;
     }
     if (unlikely(cs->cpu_index != 0)) {
-        if (!dcache_smp_retired) {
-            dcache_smp_retired = true;
-            s->dcache.enabled = false;
-            /*
-             * Stop modelling *and* stop paying for it.  The hook also makes
-             * the MIPS TLB force every cacheable access through the slow
-             * path, so leaving it installed after retirement costs the guest
-             * three times its speed (measured: 45 s to login instead of 14)
-             * while modelling nothing -- and a guest that slow takes long
-             * enough in a yaffs scan that its own 15 s watchdog bites, which
-             * is how a reset ends up in the middle of a flash write.
-             */
-            cpu_dcache_access_handler = NULL;
-            mips_dcache_op = NULL;
-            tlb_flush_all_cpus_synced(cs);
-            if (dcache_trace) {
-                fprintf(stderr, "mt7621: L1 data cache model retired (a "
-                        "second CPU is running)\n");
-            }
-        }
+        /* Fallback: a bootloader that starts a second VP. */
+        mt7621_dcache_retire(s);
         return false;
     }
     env = cpu_env(cs);
@@ -358,7 +372,6 @@ void mt7621_dcache_reset(MT7621State *s)
         return;
     }
     /* The retirement is per boot, not per machine. */
-    dcache_smp_retired = false;
     s->dcache.enabled = dcache_baseline;
     if (s->dcache.enabled) {
         /* A retired boot dropped the hooks; re-install them. */
@@ -379,9 +392,11 @@ void mt7621_dcache_reset(MT7621State *s)
 void mt7621_dcache_init(MT7621State *s)
 {
     /*
-     * On by default: the machine reports the hardware Dl=4, and this model is
-     * what makes an unmaintained bootloader survive that line size.
-     * MT7621_DCACHE=0 keeps the bare-TCG baseline (pair it with MT7621_DL=2).
+     * Installed for the bootloader: the machine reports the hardware Dl=4,
+     * and this model is what makes an unmaintained bootloader survive that
+     * line size.  It is retired at the kernel hand-off (mt7621.c) so the
+     * forced slow path does not tax the kernel.  MT7621_DCACHE=0 keeps the
+     * bare-TCG baseline for A/B.
      */
     if (getenv("MT7621_DCACHE") && !mt7621_flag("MT7621_DCACHE")) {
         return;
@@ -389,7 +404,6 @@ void mt7621_dcache_init(MT7621State *s)
     dcache_state = s;
     dcache_trace = getenv("MT7621_STALETRACE") != NULL;
     dcache_baseline = true;
-    dcache_smp_retired = false;
     s->dcache.lines = g_new0(MT7621DLine, MT7621_DCACHE_BYTES / 4);
     s->dcache.enabled = true;
     s->dcache.line_size = 32;
