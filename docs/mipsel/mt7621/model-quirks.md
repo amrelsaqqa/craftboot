@@ -1878,6 +1878,13 @@ byte.  Verified:
 line format is unchanged), and `MT7621_WRLOG` still reports the modifying
 commands.
 
+One cost worth writing down: the two diagnostics flags were resolved with
+`getenv()` inside the per-byte path, so a 16 MiB netinstall did sixteen
+million environment lookups before any modelling.  They are resolved once at
+init now.  The ARM machine's die had the same shape and worse -- a `getenv()`
+per byte *and* a `pwrite()` per programmed byte when persistence was on -- so
+it defers its persistence to a dirty range flushed once per command.
+
 ### 19.6 An image written by the old burst code keeps failing its config CRC
 
 Symptom: an installed image reports

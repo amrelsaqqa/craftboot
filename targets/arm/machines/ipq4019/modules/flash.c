@@ -22,6 +22,9 @@
 #include "system/block-backend-io.h"
 #include "ipq4019.h"
 
+/* Resolved once: a getenv() per byte is more than the modelling. */
+static bool ipq_spi_log(void);
+
 /* The die command sets are defined with their blocks below; the constructors
  * at the end of this file use them, so declare them up front. */
 static void nand_xact_reset(void);
@@ -643,9 +646,40 @@ static void nor_erase(IPQQupl *q, uint32_t off, uint32_t len)
     memset(ipq_board->nor->data + off, 0xff, len);
     nor_persist(ipq_board->nor->data + off, off, len);
     ipq_die_store_sync(&ipq_nor_store);
-    if (env_true("QEMU_IPQ_SPI_LOG")) {
+    if (ipq_spi_log()) {
         qemu_log_mask(LOG_UNIMP, "die: erase 0x%06x +0x%x\n",
                       off, (unsigned)len);
+    }
+}
+
+/*
+ * Persistence is deferred: the die is written byte by byte, and a pwrite()
+ * per byte turns a 16 MiB image into sixteen million syscalls.  Mark the
+ * range and let the next command (or a reset) flush it once.
+ */
+static uint32_t nor_dirty_lo = UINT32_MAX;
+static uint32_t nor_dirty_hi;
+
+static void nor_dirty(uint32_t off, uint32_t len)
+{
+    if (!ipq_die_store_writable(&ipq_nor_store)) {
+        return;
+    }
+    if (off < nor_dirty_lo) {
+        nor_dirty_lo = off;
+    }
+    if (off + len > nor_dirty_hi) {
+        nor_dirty_hi = off + len;
+    }
+}
+
+static void ipq_nor_flush(void)
+{
+    if (nor_dirty_hi > nor_dirty_lo) {
+        nor_persist(ipq_board->nor->data + nor_dirty_lo, nor_dirty_lo,
+                    nor_dirty_hi - nor_dirty_lo);
+        nor_dirty_lo = UINT32_MAX;
+        nor_dirty_hi = 0;
     }
 }
 
@@ -664,7 +698,7 @@ static void nor_program_byte(IPQQupl *q, uint8_t b)
     }
     /* Programming can only clear bits; a set bit needs an erase first. */
     ipq_board->nor->data[q->pgm_addr] &= b;
-    nor_persist(&ipq_board->nor->data[q->pgm_addr], q->pgm_addr, 1);
+    nor_dirty(q->pgm_addr, 1);
     q->pgm_left--;
     /* Past the 256-byte page the die wraps instead of spilling into the next */
     page = q->pgm_addr & ~(NOR_PAGE_SIZE - 1);
@@ -672,6 +706,16 @@ static void nor_program_byte(IPQQupl *q, uint8_t b)
 }
 
 /* The address phase of a write command just finished: start the operation. */
+static bool ipq_spi_log(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        v = env_true("QEMU_IPQ_SPI_LOG");
+    }
+    return v;
+}
+
 static void nor_write_start(IPQQupl *q)
 {
     uint32_t off = q->addr & (ipq_flash_die_size - 1);
@@ -682,7 +726,7 @@ static void nor_write_start(IPQQupl *q)
          * but say so, because a driver that forgot WREN is then the only
          * explanation for the data that did not change.
          */
-        if (env_true("QEMU_IPQ_SPI_LOG")) {
+        if (ipq_spi_log()) {
             qemu_log_mask(LOG_UNIMP,
                           "die: op 0x%02x at 0x%06x without WEL, ignored\n",
                           q->opcode, off);
@@ -1368,8 +1412,9 @@ static void qup_spi_opcode(IPQQupl *q, uint8_t op)
     q->rx_pos = 0;
     q->rx_off = 0;
     memset(q->rx_buf, 0, sizeof(q->rx_buf));
+    ipq_nor_flush();
 
-    if (env_true("QEMU_IPQ_SPI_LOG")) {
+    if (ipq_spi_log()) {
         qemu_log_mask(LOG_UNIMP, "spi-op 0x%02x (prev 0x%02x addr 0x%06x len %u)\n",
                       op, prev_op, q->last_addr, q->data_bytes);
     }
@@ -1543,7 +1588,7 @@ static void qup_spi_byte(IPQQupl *q, uint8_t b)
                 die_dbg_log("die: xact op=0x%02x addr=0x%08x pc=%08x\n",
                             q->opcode, q->addr, die_dbg_pc());
             }
-            if (env_true("QEMU_IPQ_SPI_LOG")) {
+            if (ipq_spi_log()) {
                 qemu_log_mask(LOG_UNIMP, "spi-cmd 0x%02x addr 0x%06x\n",
                               q->opcode, q->addr);
             }
