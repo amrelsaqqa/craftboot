@@ -73,6 +73,9 @@ static bool dcache_trace;
 static uint64_t dcache_hits, dcache_fills, dcache_stores, dcache_stale_made;
 static uint64_t dcache_reads_stale, dcache_invals;
 
+/* Set once a secondary CPU runs: one cache can no longer describe the guest. */
+static bool dcache_smp_retired;
+
 /* MT7621_DSTALE=1 reports reads served from a stale snapshot. */
 static bool dcache_stale_on;
 static int dcache_stale_budget = 200;
@@ -269,6 +272,25 @@ static bool mt7621_dcache_access(CPUState *cs, vaddr addr, hwaddr pa,
     if (unlikely(dcache_noop || size > 8)) {
         return false;
     }
+    /*
+     * The model is one cache, and it is the boot CPU's.  A second CPU sharing
+     * that table can be served a line this CPU's cache calls resident or
+     * stale, and a stale snapshot is only right for the core that took it --
+     * RouterOS on four TCs loaded a return address as zeros this way and ran
+     * off into free RAM, which the soft-lockup watchdog then turned into
+     * "softlockup: hung tasks".  Retire the model the moment a secondary
+     * runs: the bootloader (the reason it exists) is single-CPU, so nothing
+     * that needs it loses it.
+     */
+    if (unlikely(cs->cpu_index != 0)) {
+        if (!dcache_smp_retired) {
+            dcache_smp_retired = true;
+            dcache_noop = true;
+            fprintf(stderr, "mt7621: L1 data cache model retired (a second "
+                    "CPU is running; one cache cannot describe SMP)\n");
+        }
+        return false;
+    }
     if (unlikely(!dcache_wrap(s, &pa))) {
         return false;
     }
@@ -381,6 +403,9 @@ static bool mt7621_dcache_page_slow(CPUState *cs, hwaddr pa)
     MT7621State *s = dcache_state;
 
     if (!s || !s->dcache.enabled || dcache_noop) {
+        return false;
+    }
+    if (cs && cs->cpu_index != 0) {
         return false;
     }
     if (!dcache_wrap(s, &pa)) {
