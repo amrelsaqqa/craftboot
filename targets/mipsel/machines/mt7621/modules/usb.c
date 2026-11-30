@@ -136,9 +136,17 @@ void mt7621_usb_reset(MT7621State *s)
 
     /* Capability block.  Version 1.00, three ports, one interrupter. */
     s->usb_regs[XHCI_CAPLENGTH / 4] = XHCI_CAP_BASE | (0x0100 << 16);
-    s->usb_regs[XHCI_HCSPARAMS1 / 4] = XHCI_MAX_PORTS |
-                                       ((uint32_t)XHCI_MAX_INTRS << 8) |
-                                       ((uint32_t)XHCI_MAX_SLOTS << 16);
+    /*
+     * HCSPARAMS1 is MaxSlots [7:0], MaxIntrs [15:8], MaxPorts [30:24] --
+     * MaxPorts is in the top byte, not next to MaxIntrs.  With the fields in
+     * the wrong places the driver reads MaxPorts = 0, allocates no hardware
+     * port array and rejects every Supported Protocol entry, failing the probe
+     * with "No ports on the roothubs?" and -ENODEV.
+     */
+    s->usb_regs[XHCI_HCSPARAMS1 / 4] =
+        (uint32_t)XHCI_MAX_SLOTS |
+        ((uint32_t)XHCI_MAX_INTRS << 8) |
+        ((uint32_t)XHCI_MAX_PORTS << 24);
     s->usb_regs[XHCI_HCSPARAMS2 / 4] = 0;
     s->usb_regs[XHCI_HCSPARAMS3 / 4] = 0;
     /*

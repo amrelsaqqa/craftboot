@@ -1780,10 +1780,18 @@ offsets `0x1c0000` / `0x1d0700`, i.e. *outside* it, so neither ever appeared in
 the flat view: the xHCI/IPPC model was dead code and a guest read of
 `0x1e1c0000` landed in the DDR alias.  `info mtree -f` is the check -- the flat
 view lists `mt7621.msdc`, `mt7621.usb` and `mt7621.ippc` at their real
-addresses now.  The vendor image does probe the block once it is reachable (53
-xHCI MAC reads and 18 IPPC accesses in one boot, powering the ports and
-starting the controller) and still reaches its login prompt, which is also the
-first real exercise of a model that had never been mapped.
+addresses now.
+
+Making it reachable immediately exposed a second, older bug in the model:
+`HCSPARAMS1` had `MaxPorts` in bits 7:0 and `MaxSlots` in bits 23:16, but the
+field is MaxSlots [7:0], MaxIntrs [15:8], **MaxPorts [30:24]**.  The driver
+therefore computed `HCS_MAX_PORTS() == 0`, allocated no hardware-port array and
+rejected every Supported Protocol entry, so the probe failed with `No ports on
+the roothubs?` and `-ENODEV` -- visible only now that the registers could be
+read at all.  With the fields swapped back, the vendor image registers both
+roothubs (`xHCI Host Controller` twice, `usb:2-0:1.0` and its USB3 sibling),
+powers its two USB 2.0 and one USB 3.0 port, starts the controller (USBCMD
+RUN|INTE) and still reaches its login prompt with no soft lockup.
 
 ### 19.5 A warm reset must re-arm the L1D model
 
