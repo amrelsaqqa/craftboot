@@ -45,7 +45,7 @@
 
 /* --- IPPC ----------------------------------------------------------------- */
 
-#define MT7621_IPPC_OFF         0x001d0700
+#define MT7621_IPPC_ADDR        0x1e1d0700
 #define MT7621_IPPC_SIZE        0x00000100
 
 #define IPPC_CTR0               0x00
@@ -76,7 +76,7 @@
 
 /* --- xHCI MAC ------------------------------------------------------------- */
 
-#define MT7621_USB_OFF          0x001c0000
+#define MT7621_USB_ADDR         0x1e1c0000
 #define MT7621_USB_SIZE         0x00001000
 
 #define XHCI_CAPLENGTH          0x00        /* byte 0; HCIVERSION at 0x02 */
@@ -381,13 +381,21 @@ void mt7621_usb_init(MT7621State *s)
 {
     mt7621_usb_reset(s);
 
+    /*
+     * Both windows sit above the 1 MiB peripheral container and inside the
+     * DDR alias that reaches up to 0x1fffffff, so they are mapped to system
+     * memory directly: an address only behaves as a device because a model
+     * claims it, otherwise the guest reads the alias and sees RAM.
+     */
     memory_region_init_io(&s->usb, NULL, &mt7621_usb_ops, s,
                           "mt7621.usb", MT7621_USB_SIZE);
-    memory_region_add_subregion(&s->periph, MT7621_USB_OFF, &s->usb);
+    memory_region_add_subregion(get_system_memory(), MT7621_USB_ADDR,
+                                &s->usb);
 
     memory_region_init_io(&s->ippc, NULL, &mt7621_ippc_ops, s,
                           "mt7621.ippc", MT7621_IPPC_SIZE);
-    memory_region_add_subregion(&s->periph, MT7621_IPPC_OFF, &s->ippc);
+    memory_region_add_subregion(get_system_memory(), MT7621_IPPC_ADDR,
+                                &s->ippc);
 
     qemu_register_reset(mt7621_usb_reset_hook, s);
 }

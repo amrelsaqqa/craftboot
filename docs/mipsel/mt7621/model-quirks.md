@@ -1774,6 +1774,17 @@ the `MSDC_CFG` poll satisfied immediately, a login prompt in every run and no
 panic; four more boots without the trace were equally clean.  Before the fix
 the same setup spun in `msdc_set_mclk` and panicked in roughly half the runs.
 
+**The same rule caught the USB model.**  `mt7621.usb` and `mt7621.ippc` were
+registered as subregions of the 1 MiB peripheral container at absolute-looking
+offsets `0x1c0000` / `0x1d0700`, i.e. *outside* it, so neither ever appeared in
+the flat view: the xHCI/IPPC model was dead code and a guest read of
+`0x1e1c0000` landed in the DDR alias.  `info mtree -f` is the check -- the flat
+view lists `mt7621.msdc`, `mt7621.usb` and `mt7621.ippc` at their real
+addresses now.  The vendor image does probe the block once it is reachable (53
+xHCI MAC reads and 18 IPPC accesses in one boot, powering the ports and
+starting the controller) and still reaches its login prompt, which is also the
+first real exercise of a model that had never been mapped.
+
 ### 19.5 A warm reset must re-arm the L1D model
 
 `89aab82` retired the cache model the first time a secondary CPU ran.  The flag
