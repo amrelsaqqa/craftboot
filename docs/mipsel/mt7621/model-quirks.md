@@ -1977,9 +1977,94 @@ Two things this makes easy to get wrong:
   copy: it survives a guest reboot and a monitor reset, but not a new emulator
   run.  An image used as `-kernel` has to be the saved copy (or the run has to
   set `MT7621_FLASH_SAVE`), otherwise settings look like they revert.
-* **`watchdog expired at t=...ms, resetting` means the guest stopped petting.**
+* **`watchdog expired at t=...ms, resetting` means the guest stopped petting**
+  -- but see §20: on this machine that turned out to be a model timer bug, not
+  guest behaviour.
   A healthy vendor image pets the 16-bit timer1 (15 s at prescale 1000) every ~4 s
   -- 32 pets to t=148 s in one measured boot, 77 writes over 165 s -- so a bark
   is the guest's own stall (a login session waiting on a terminal query, or a
   failing default-configuration script), not a model timeout.
   `MT7621_NO_WDT_RESET=1` turns the reset into a warning while diagnosing one.
+
+## 20. Current blocker: the GIC VP timer delivers about half its expiries
+
+Everything else from §19 is fixed and verified -- netinstall, vendor-image boot and
+config persistence, Breed, the SPI die, a clean build that reproduces them --
+but the machine still resets itself at random, and every reset lands in the
+middle of a flash write, which is what keeps corrupting the installed image.
+
+### 20.1 What is *not* wrong
+
+* **The reset routine.**  With `MT7621_RSTLOG=1` every reset prints
+  `wdt reset: pending=0 ctl=00000000 load=00000000 cause=0`: the sysctl reset
+  wipes the watchdog block (and the armed timer with it) *before*
+  `mt7621_wdt_reset()` looks at it, so a warm boot never inherits a countdown.
+* **The guest.**  At a bark the CPU state is either all CPUs halted at
+  `pc=0x80017900` (kernel idle) or three halted plus one in *userspace*
+  (`0x77fe3510`, the login program), with `irq=0x0` on all four.
+* **The watchdog's period.**  The vendor image arms `load=0x3a98`, prescale 1000, i.e.
+  15 s, and pets every 4 s of guest time in the healthy stretches.
+
+### 20.2 What is wrong
+
+The VP compare is a **64-bit deadline against a 32-bit count**, and the arm
+values look right:
+
+```
+gictimer: vp0 cmp=2ffb93573 cnt=ffbb9047 wait=4294900000 now=14636837318
+```
+
+4 294 900 000 ticks at the 880 MHz the machine reports (`mt7621.c:1361`) is
+4.88 s -- exactly the petter's next deadline.  The problem is the *rate*: in
+the idle stretches each VP is armed every ~4.9 s but only raises
+`GIC_LOCAL_INT_TIMER` about once per 10 s, i.e. roughly **one expiry in two is
+lost or coalesced**:
+
+```
+local2 raises per 10 s bucket: {0: 84, 1: 4, 2: 4, 4: 91, 5: 4, 6: 4, 8: 90, ...}
+pets per 10 s bucket        : {1: 5, 2: 1, 5: 5, 9: 5, 13: 5}
+barks                       : 36.3 s, 74.1 s, 111.7 s   (~every 37 s)
+```
+
+The petter misses one deadline, gets a ~10 s gap, the 15 s watchdog expires,
+and the reset interrupts whatever the guest was writing.
+
+The suspect is `gic_vptimer_update()` in `hw/timer/mips_gictimer.c`: it
+recomputes `wait` from the low half of the compare against the 32-bit counter
+and runs on *both* the count and the compare write, so a re-arm can reschedule
+the same expiry one period later.  A bimodal arm-to-fire histogram is the test.
+
+### 20.3 Next steps, in order
+
+1. **Prove the doubling.**  Log every `gic_vptimer_update` and
+   `gic_vptimer_expire` for one VP with timestamps and histogram arm -> fire.
+   Expect two modes, ~4.9 s and ~9.8 s.  (`MT7621_GICTIMERLOG` already prints
+   the arm; the expire side needs the timestamp.)
+2. **Fix it where the deadline is computed**, not with a knob: one conversion
+   per arm, one deadline, and no re-derivation from a masked register.  The
+   barks should then disappear with the guest unchanged and the WDT untouched.
+3. **Then retire the knobs this bug produced**: `MT7621_GICTIMER_LEGACY`,
+   `MT7621_NO_SYSTICK`, `MT7621_NO_CMGIC` and `MT7621_VPS`.  They exist because
+   the VP timer could not be trusted; once it can, they should go.
+4. **Follow-ups the same audit turned up**, none of them blockers:
+   * the L1D model should be decided at machine init (single-CPU boot) rather
+     than installed as a per-access hook and retired on first secondary
+     access -- that removes the `force_slow` tax and the retire dance
+     (`MT7621_DCACHE`, `_DL`, `_DCNOOP`, `_DSTALE`, `_STALETRACE`);
+   * ipq4019 should use `targets/common/spi-nor.c` like mt7621 does;
+   * the CM/GIC could be replaced by QEMU's `mips_cps`, which is the version
+     of item 2 that removes the whole class rather than one instance.
+
+### 20.4 State of the tree
+
+Committed and verified in this session: `2a47aae` (retirement also drops the
+hook: 45 s -> 18.5 s to login), `795ee9d` (`MT7621_FLASH_SAVE` is a backing
+store: loaded on start, so an install survives), `007a440` (the array-based
+L1D model Breed boots with, carrying the SMP retire and reset re-arm),
+`45a21c8` (patch series re-exported from the tree that passes,
+`check-patches` green, plus the getenv hoist), `069aed1` (same for ipq4019's
+per-byte `getenv`/`pwrite`), `7f9eb69` (bark and reset diagnostics).
+
+A clean `make prep` + `build` reproduces the tested binary.  The open item is
+§20.2 and nothing else blocks the three guests.
+
