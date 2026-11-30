@@ -1,18 +1,6 @@
 # Changelog
 
-## Unreleased
-
-- **mt7621: NAND writes from Breed's firmware upgrade work.**  The model
-  answered no `NFI_FIFOSTA` (0x64) read, so the writer's FIFO-ready wait
-  expired ("NFI core FIFO write operation timed out") before a page was
-  programmed; the register now reports the write stage ready.  Once writes
-  ran, the row was assembled from three bytes although a 128 MiB / 2 KiB
-  device needs two, so the writer's trailing address byte turned page
-  `0x8000` into `0xf8000` (out of the chip) and the program was skipped -
-  the row width now follows `nand_size / nand_stride`.  Verified with
-  `flash erase` + `flash write verify` on the 132 MiB die image.
-
-## v0.5.0 — 2026-11-30
+## v0.5.0 — 2026-12-01
 
 A vendor image now installs, boots, logs in and survives reboots from SPI
 on the MT7621 machines, Breed still boots on both NAND boards (B70 and LG
@@ -61,6 +49,16 @@ Linux 6.6 image reaches `br-lan` forwarding in 38.9 s.
   cannot describe four cores), re-arms on reset, and is retired at the kernel
   hand-off so a kernel - including a single-vCPU one - never pays the forced
   TLB slow path.
+
+- **Breed's firmware upgrade writes NAND pages.**  The writer polls
+  `NFI_FIFOSTA` (0x64) bit 14 before handing a word to `DATAW`; the model
+  answered 0, so the upgrade stopped with "NFI core FIFO write operation
+  timed out" before programming.  The register now reports the write stage
+  ready.  The row width is derived from `nand_size / nand_stride` (two bytes
+  for a 128 MiB / 2 KiB chip), so the writer's trailing address byte no
+  longer turns page `0x8000` into `0xf8000` and silently skips the program.
+  Verified with `flash erase` + `flash write verify` of 0x800 and 0x2000
+  bytes on the 132 MiB die image.
 
 ### SPI NOR
 
