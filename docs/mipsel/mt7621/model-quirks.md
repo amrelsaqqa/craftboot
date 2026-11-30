@@ -1858,6 +1858,15 @@ Those offsets are exactly the 36-byte burst boundaries of a 256-byte page
 the window's first word.  RouterBOOT then checks a CRC over records whose ids
 and lengths are garbage and reports a bad configuration.
 
+This is why a *freshly installed* system can be affected without the install
+being wrong: the netinstall image programs its pages through its own path, not
+the installed kernel's 36-byte FIFO bursts, so the kernel and rootfs it writes
+are intact (the system boots).  The damage is confined to the block the
+*installed* kernel rewrites when it saves its settings, and it is enough for
+that kernel to run once on a pre-fix build.  In the vendor image here the
+install is stamped 01:07 and the burst fix landed at 01:29, so the first
+settings save after install was the write that invalidated the CRC.
+
 Repair is a single boot with the fixed model: on that boot RouterBOOT applies
 defaults and the vendor image rewrites the block, and every later boot validates.
 Measured on the vendor image, three resets of the same session:
