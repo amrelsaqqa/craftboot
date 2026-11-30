@@ -1633,8 +1633,9 @@ machine now defaults to `MT7621_MAX_CPUS` (`-smp` still overrides).
 for the whole machine.  That is right for the single-CPU bootloader it was
 written for, and wrong for an SMP guest: a load on one core can be served a
 line, or a stale snapshot, that another core's cache holds, and a snapshot is
-only correct for the core that took it.  The model disables itself (one line
-on stderr) the first time a non-boot CPU performs a memory access; the
+only correct for the core that took it.  The model disables itself, silently,
+the first time a non-boot CPU performs a memory access (`MT7621_STALETRACE=1`
+reports the retirement); the
 bootloader path never starts a secondary, so Breed keeps it.  This is a
 correctness fix, not the fix for 19.4 -- `MT7621_DCACHE=0` still panicked.
 19.5 is the follow-up it needed: the retirement must not outlive a reset.
@@ -1822,8 +1823,9 @@ management.  A cold boot of the same image is fine.
 The fix keeps the env baseline in `dcache_noop_baseline` and restores both
 flags in `mt7621_dcache_reset()` (which already clears the tags): the
 retirement is per *boot*, not per machine.  Verified by resetting through the
-monitor after the vendor image had retired the model -- the `retired` line appears once
-per boot again instead of once per emulator run -- and by a cold Breed boot.
+monitor after the vendor image had retired the model -- with `MT7621_STALETRACE=1`
+the `retired` line appears once per boot again instead of once per emulator
+run -- and by a cold Breed boot.
 
 The fixes above are commits `fc5ab00`, `520627c`, `63ee9c1`, `5293b9b` and
 `89aab82`, plus the MSDC model and the reset fix recorded here.

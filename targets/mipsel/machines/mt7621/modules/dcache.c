@@ -294,8 +294,10 @@ static bool mt7621_dcache_access(CPUState *cs, vaddr addr, hwaddr pa,
         if (!dcache_smp_retired) {
             dcache_smp_retired = true;
             dcache_noop = true;
-            fprintf(stderr, "mt7621: L1 data cache model retired (a second "
-                    "CPU is running; one cache cannot describe SMP)\n");
+            if (dcache_trace) {
+                fprintf(stderr, "mt7621: L1 data cache model retired (a "
+                        "second CPU is running)\n");
+            }
         }
         return false;
     }
