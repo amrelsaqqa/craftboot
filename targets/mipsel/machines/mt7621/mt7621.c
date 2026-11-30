@@ -1661,6 +1661,14 @@ static void mt7621_machine_class_init(ObjectClass *oc, const void *data)
     mc->desc = "MediaTek MT7621 (MIPS 1004Kc)";
     mc->init = mt7621_machine_init;
     mc->default_cpu_type = MIPS_CPU_TYPE_NAME("1004Kc");
+    /*
+     * The 1004Kc has two cores and each has two TCs, and the guest's device
+     * tree declares all four.  QEMU's default of one vCPU makes the kernel
+     * run on a TC index with no vCPU behind it: smp_call_function_many()
+     * waits for CPUs 0..3 that were never started and the hung-task detector
+     * panics ("softlockup: hung tasks") about 20 s into the boot.
+     */
+    mc->default_cpus = MT7621_MAX_CPUS;
     mc->default_ram_size = 256 * MiB;
     mc->default_ram_id = "mt7621.ram";
     mc->max_cpus = MT7621_MAX_CPUS;

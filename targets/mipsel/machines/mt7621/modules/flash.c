@@ -426,9 +426,25 @@ static void mt7621_spi_exec(MT7621State *s)
     bool cont = s->spi_prog_mode && morebuf;
 
     if (cont) {
-        mosi_len = cmd_len + mosi_len;          /* the whole window is data */
+        /*
+         * A burst with no command is the raw window: the driver writes the
+         * page's bytes into the register file at OPCODE and the controller
+         * shifts them in that order.  Its swab32() on the word that carries
+         * the command cancels out against the shift order, so reading the
+         * window verbatim is right -- reversing the first word here (the
+         * obvious reading of swab32) stores every burst's first four bytes
+         * backwards and the driver's read-back verify fails.
+         */
+        const uint8_t *raw = (const uint8_t *)&s->spi_regs[SPI_OPCODE / 4];
+        unsigned total = cmd_len + mosi_len;
+        unsigned k;
+
+        total = MIN(total, MIN(sizeof(mosi), 0x100 - SPI_OPCODE));
+        for (k = 0; k < total; k++) {
+            mosi[k] = raw[k];
+        }
         cmd_len = 0;
-        mosi_len = MIN(mosi_len, MIN(sizeof(mosi), 0x100 - SPI_OPCODE));
+        mosi_len = total;
     } else {
         if (cmd_len + mosi_len > sizeof(mosi)) {
             mosi_len = sizeof(mosi) - cmd_len;
