@@ -169,6 +169,8 @@ struct MT7621State {
     MemoryRegion ippc;          /* SSUSB port power/clock at 0x1e1d0700 */
     uint32_t usb_regs[0x1000 / 4];
     uint32_t ippc_regs[0x100 / 4];
+    MemoryRegion msdc;          /* SD/MMC host at 0x1e130000 (card-less) */
+    uint32_t msdc_regs[0x4000 / 4];
     bool usb_run;               /* USBCMD Run/Stop: USBSTS.HCH is its inverse */
     MemoryRegion fe_sram;       /* 0x1e108000: FE/PSE SRAM used before DDR */
     MemoryRegion ram_alias[8];
@@ -363,6 +365,8 @@ void mt7621_eth_quiesce(MT7621State *s);
 void mt7621_cpu_hw_config(MT7621State *s, CPUMIPSState *env);
 void mt7621_eth_dev_reset(MT7621State *s);
 void mt7621_usb_init(MT7621State *s);
+void mt7621_msdc_init(MT7621State *s);
+void mt7621_msdc_reset(MT7621State *s);
 void mt7621_cm_init(MT7621State *s);
 void mt7621_cm_reset(MT7621State *s);
 void mt7621_cpu_reset(void *opaque);

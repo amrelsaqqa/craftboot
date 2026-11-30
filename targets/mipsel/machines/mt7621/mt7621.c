@@ -1096,6 +1096,7 @@ static void mt7621_reset(void *opaque)
     mt7621_spi_reset(s);         /* SPI controller; NOR contents kept */
     mt7621_eth_dev_reset(s);     /* frame engine, switch, PHYs, GIC line */
     mt7621_usb_reset(s);         /* xHCI MAC + IPPC */
+    mt7621_msdc_reset(s);        /* SD host: register file, empty slot */
     mt7621_crypto_reset(s);      /* EIP-93 register file */
     mt7621_systick_reset(s);     /* regs, both timers, GIC line */
     mt7621_dcache_reset(s);      /* L1D tags/line geometry */
@@ -1528,6 +1529,7 @@ static void mt7621_machine_init(MachineState *machine)
 
     mt7621_crypto_init(s);
     mt7621_usb_init(s);
+    mt7621_msdc_init(s);
 
     memory_region_add_subregion(sysmem, MT7621_PERIPH_BASE, &s->periph);
 

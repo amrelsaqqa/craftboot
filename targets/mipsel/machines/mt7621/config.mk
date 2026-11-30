@@ -50,6 +50,7 @@ mt7621_MACHINE_SRCS := \
     modules/nand.c \
     modules/eth.c \
     modules/eth.h \
+    modules/msdc.c \
     modules/cm.c \
     modules/crypto.c \
     modules/usb.c \
