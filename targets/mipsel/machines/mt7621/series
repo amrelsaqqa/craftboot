@@ -9,3 +9,4 @@ targets/mipsel/machines/mt7621/patches/0010-mt7621-keep-the-data-cache-coherent-
 targets/mipsel/machines/mt7621/patches/0011-mt7621-force-the-slow-path-for-real-and-decide-cache.patch
 targets/mipsel/machines/mt7621/patches/0012-mt7621-1004Kc-MT-bring-up-CP0-compare-via-GIC-local-.patch
 targets/mipsel/machines/mt7621/patches/0013-mips-note-why-the-dcache-hook-takes-the-virtual-addr.patch
+targets/mipsel/machines/mt7621/patches/0014-mips-gictimer-deliver-a-late-VP-deadline-once-instea.patch

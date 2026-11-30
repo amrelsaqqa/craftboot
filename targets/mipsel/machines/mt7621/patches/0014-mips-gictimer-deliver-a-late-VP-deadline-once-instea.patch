@@ -1,0 +1,179 @@
+From 3089a3cc6297b845f2fbf4cbde8d309e518edd2f Mon Sep 17 00:00:00 2001
+From: Amr Elsaqqa <amrelsaqqa@hotmail.com>
+Date: Mon, 30 Nov 2026 20:00:43 +0200
+Subject: [PATCH] mips-gictimer: deliver a late VP deadline once instead of
+ dropping it
+
+The 64-bit per-VP compare disarmed any deadline at or behind the counter.
+That is wrong for an emulated CPU: Linux's gic_next_event() computes
+count + delta, writes the compare, then verifies with
+
+    (int)(gic_read_count() - cnt) >= 0
+
+which is a *32-bit* signed comparison.  If the vCPU was descheduled long
+enough for the low 32-bit difference to land in the negative half (2.44 s
+of 880 MHz ticks), the guest reports success to the clockevents core even
+though the deadline is already behind, and the model then disarmed it.
+The CPU stayed halted forever: with one VP's next event gone the guest
+stopped petting the 15 s watchdog and the SoC reset in the middle of a
+flash write.  Measured on the installed 7.25.2 image under host load: vp1
+frozen with compare 11.37 s behind and pending=0, then bark.
+
+Deliver such a deadline once, at the next main-loop pass.  The ISR
+acknowledges by writing the same compare value back
+(gic_compare_interrupt()), so remember the delivered value for that VP and
+do not re-fire for it; the event handler's next compare is a different
+value and is armed normally.  This is the hardware's 'interrupt asserted
+while count >= compare' behaviour without the interrupt storm a naive
+immediate re-arm caused.
+
+32-bit counter mode is unchanged: equality recurs at the next wrap, so the
+modular difference remains the correct deadline.
+
+Also drop the MT7621_GICTIMER_LEGACY knob: the all-ones compare is the
+documented reset value of the pair and is always 'not programmed'.
+---
+ hw/timer/mips_gictimer.c         | 84 +++++++++++++++++++++++---------
+ include/hw/timer/mips_gictimer.h |  7 +++
+ 2 files changed, 69 insertions(+), 22 deletions(-)
+
+diff --git a/hw/timer/mips_gictimer.c b/hw/timer/mips_gictimer.c
+index b2d9bfd..b4b40fd 100644
+--- a/hw/timer/mips_gictimer.c
++++ b/hw/timer/mips_gictimer.c
+@@ -90,35 +90,60 @@ static void gic_vptimer_update(MIPSGICTimerState *gictimer,
+      * high half would turn every LO-only write into a deadline ~2^63 ticks
+      * away.)
+      */
+-    if (gictimer->vptimers[vp_index].compare == 0xffffffffULL &&
+-        !getenv("MT7621_GICTIMER_LEGACY")) {
++    if (gictimer->vptimers[vp_index].compare == 0xffffffffULL) {
+         timer_del(gictimer->vptimers[vp_index].qtimer);
+         return;
+     }
+     if (gictimer->wide) {
+         /*
+-         * 64-bit counter and compare: honour the full deadline.  Unlike the
+-         * 32-bit case there is no wrap to fall back on, so a deadline that
+-         * has already passed simply does not fire - the hardware compares
+-         * for equality, and a guest that is late re-arms the compare from
+-         * its ISR.  (Firing immediately here turned a late deadline into an
+-         * interrupt storm and starved RouterOS's tasks.)
++         * 64-bit counter and compare.  The counter never wraps, so a compare
++         * at or behind the counter can only fire if it is delivered now.
++         *
++         * Dropping such a deadline is what stalled RouterOS: the guest's
++         * gic_next_event() computes `count + delta`, writes it, then checks
++         * `(int)(count - deadline) >= 0` with a *32-bit* compare and reports
++         * success to the clockevents core.  If the vCPU was descheduled for
++         * long enough that the low 32-bit difference lands in the negative
++         * half (2.44 s of ticks), the guest believes the timer is armed
++         * while it is already behind; a model that disarmed it then left the
++         * CPU halted forever, and with CPU1's next event lost the guest
++         * stopped petting the watchdog mid-flash-write.
++         *
++         * Deliver the missed deadline once instead.  The ISR acknowledges
++         * by writing the same compare value back (gic_compare_interrupt()),
++         * so `delivered` suppresses a re-fire for exactly that value; the
++         * event handler's next compare is a different value and is armed
++         * normally.  That is the hardware's "interrupt is asserted while
++         * count >= compare" behaviour without the interrupt storm that a
++         * naive immediate re-arm produced.
+          */
+-        uint64_t cnt = gictimer_count_raw(gictimer, now);
+-
+-        /*
+-         * The 64-bit counter never wraps, so a deadline that has already
+-         * passed (the interrupt was just delivered, or the guest wrote a
+-         * stale half during the LO/HI pair) has no "next lap" to fire on:
+-         * leave the timer disarmed and let the guest's ISR program the next
+-         * compare.  Firing it again turned a late deadline into a storm.
+-         */
+-        if (gictimer->vptimers[vp_index].compare <= cnt) {
+-            timer_del(gictimer->vptimers[vp_index].qtimer);
++        int64_t left = (int64_t)(gictimer->vptimers[vp_index].compare -
++                                 gictimer_count_raw(gictimer, now));
++
++        if (left <= 0) {
++            if (gictimer->vptimers[vp_index].delivered ==
++                gictimer->vptimers[vp_index].compare) {
++                timer_del(gictimer->vptimers[vp_index].qtimer);
++                return;
++            }
++            if (gt_log_on()) {
++                fprintf(stderr, "gictimer: LATE vp%d cmp=%016" PRIx64
++                        " cnt=%016" PRIx64 " lag=%" PRId64 "us\n",
++                        (int)vp_index,
++                        gictimer->vptimers[vp_index].compare,
++                        gictimer_count_raw(gictimer, now),
++                        -left * 1000000 / (int64_t)gictimer_freq);
++            }
++            timer_mod(gictimer->vptimers[vp_index].qtimer, now);
+             return;
+         }
+-        wait = gictimer->vptimers[vp_index].compare - cnt;
++        wait = (uint64_t)left;
+     } else {
++        /*
++         * 32-bit counter: equality recurs at the next wrap, so the modular
++         * difference is the whole story (and a deadline more than 2^31 ticks
++         * ahead is still a real deadline, not one in the past).
++         */
+         wait = (uint32_t)gictimer->vptimers[vp_index].compare -
+                gictimer_count32(gictimer, now);
+     }
+@@ -153,12 +178,25 @@ static void gic_vptimer_expire(MIPSGICTimerState *gictimer, uint32_t vp_index,
+         return;
+     }
+     if (gt_log_on()) {
+-        fprintf(stderr, "gictimer: EXPIRE vp%d now=%lld\n",
+-                (int)vp_index, (long long)now);
++        uint64_t cnt = gictimer_count_raw(gictimer, now);
++        uint64_t cmp = gictimer->vptimers[vp_index].compare;
++        int64_t late_ticks;
++
++        if (gictimer->wide) {
++            late_ticks = (int64_t)(cnt - cmp);
++        } else {
++            late_ticks = (int32_t)((uint32_t)cnt - (uint32_t)cmp);
++        }
++        fprintf(stderr, "gictimer: EXPIRE vp%d now=%lld cmp=%016" PRIx64
++                " cnt=%016" PRIx64 " late=%" PRId64 "us\n",
++                (int)vp_index, (long long)now, cmp, cnt,
++                late_ticks * 1000000 / (int64_t)gictimer_freq);
+     }
+     gtc_log("expire", vp_index,
+             gictimer->vptimers[vp_index].compare,
+             gictimer_count_raw(gictimer, now));
++    gictimer->vptimers[vp_index].delivered =
++        gictimer->vptimers[vp_index].compare;
+     gictimer->cb(gictimer->opaque, vp_index);
+     gic_vptimer_update(gictimer, vp_index, now);
+ }
+@@ -314,6 +352,8 @@ MIPSGICTimerState *mips_gictimer_init(void *opaque, uint32_t nvps,
+     for (i = 0; i < nvps; i++) {
+         gictimer->vptimers[i].gictimer = gictimer;
+         gictimer->vptimers[i].vp_index = i;
++        gictimer->vptimers[i].compare = 0xffffffffULL;
++        gictimer->vptimers[i].delivered = 0xffffffffULL;
+         gictimer->vptimers[i].qtimer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                             &gic_vptimer_cb,
+                                             &gictimer->vptimers[i]);
+diff --git a/include/hw/timer/mips_gictimer.h b/include/hw/timer/mips_gictimer.h
+index 328c35c..03a30dd 100644
+--- a/include/hw/timer/mips_gictimer.h
++++ b/include/hw/timer/mips_gictimer.h
+@@ -19,6 +19,13 @@ struct MIPSGICTimerVPState {
+     QEMUTimer *qtimer;
+     uint32_t vp_index;
+     uint64_t compare;           /* 64-bit deadline; low half is comparelo */
++    /*
++     * The compare value whose interrupt has already been delivered.  A
++     * deadline at or behind the counter is delivered once; this keeps the
++     * ISR's write-back of the same compare (the hardware ack) from
++     * re-asserting the interrupt in a loop.
++     */
++    uint64_t delivered;
+     MIPSGICTimerState *gictimer;
+ };
+ 
