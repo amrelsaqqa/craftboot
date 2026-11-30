@@ -119,6 +119,30 @@ Linux 6.6 image reaches `br-lan` forwarding in 38.9 s.
   made the frozen VP visible in one run instead of looking like a guest
   stall.
 
+### ipq4019 Ethernet
+
+- **Attaching a netdev no longer delays the boot.**  Every PHY except the
+  bridged one read link down, and RouterBOOT polls PHY register 0x11 bit 10
+  about a hundred times at ~71 ms per port while it self-tests the switch, so
+  four empty sockets held the menu for 30 s (and stretched the etherboot
+  window to ~150 s).  Panel link state is board data now (`eth-ports` or the
+  preset); only the port the backend sits behind follows the host's carrier,
+  and `eth-empty-sockets=on` restores the old model.
+- **Port numbering matches both guests.**  The default bridge port was 5, the
+  reference device tree's `lan1`, which is not an interface on the front
+  panels (the vendor image's ether1..ether5 are DSA tags 0..4), so its LAN
+  never saw the host's frames.  The default is 2 now (vendor-image ether3,
+  OpenWrt lan4, RouterBOOT netinstall), and the tag -> interface map is
+  documented.
+- **A flooded frame keeps its DSA egress bitmap.**  A guest sends one copy
+  per egress port, each with a single bit in the bitmap; sending every copy
+  "because there is only one wire" put five identical requests on it, and
+  netinstall-cli answered each with a fresh key ("key was rejected") while
+  the agent kept broadcasting.  The bitmap is enforced again, and
+  `QEMU_IPQ_EDMA_LOG=1` prints the first frames' bitmaps and the refused ones.
+- **Test:** `tests/arm/ipq4019/scenarios/netdev-boot.sh` asserts that
+  attaching a netdev does not delay the menu.
+
 ### Build, tests and documentation
 
 - **Machine destinations are derived from the machine name.**  A source no
@@ -138,11 +162,6 @@ Linux 6.6 image reaches `br-lan` forwarding in 38.9 s.
   boot-to-bridge time, enforces `READY_BUDGET=40` by default, fails early if
   QEMU dies, and kills only the QEMU it started (never `pkill` by binary
   name).
-- **ipq4019 board data.**  Empty sockets no longer read link down unless the
-  backend is behind them (RouterBOOT's 30 s PHY self-test is gone), the
-  default bridge port is 2 so the vendor image's ether3/RouterBOOT netinstall work,
-  and a flooded frame keeps its DSA egress bitmap (one copy on the wire, not
-  one per port - netinstall-cli no longer sees five keys).
 - **Documentation**: `model-quirks.md` §19 (vendor-image bring-up, the SD controller
   behind the panic, the warm-reset re-arm), §19.7/§19.7a (the SPI rebuild and
   the two cache generations), §20 (the late VP deadline, with the evidence
@@ -164,8 +183,9 @@ the CM GIC advertisement and the 2-VPs-per-core topology are unconditional.
   (18.6 s for the same userspace phase with three guests sharing it).
 - The NFI ECC engine remains a stub (images written in the emulator carry
   `0xff` ECC and are emulator-only).
-- The ipq4019 changes in this release are compile-verified; there is no
-  ipq4019 dump on this machine to boot-test them through a write.
+- The ipq4019 SPI write path is compile-verified only (there is no ipq4019
+  dump on this machine to boot-test a write); the Ethernet changes above are
+  covered by `netdev-boot.sh`.
 
 ## v0.4.0 — 2026-11-22
 
