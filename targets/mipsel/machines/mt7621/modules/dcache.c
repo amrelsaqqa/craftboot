@@ -76,6 +76,14 @@ static uint64_t dcache_reads_stale, dcache_invals;
 /* Set once a secondary CPU runs: one cache can no longer describe the guest. */
 static bool dcache_smp_retired;
 
+/*
+ * MT7621_DCNOOP, resolved once.  The live dcache_noop is also what SMP
+ * retirement sets, and both are per boot: a reset hands the CPU to a
+ * different guest (RouterOS/OpenWrt -> Breed after a watchdog reset), and the
+ * bootloader is exactly the guest that needs the model.
+ */
+static bool dcache_noop_baseline;
+
 /* MT7621_DSTALE=1 reports reads served from a stale snapshot. */
 static bool dcache_stale_on;
 static int dcache_stale_budget = 200;
@@ -493,6 +501,15 @@ void mt7621_dcache_reset(MT7621State *s)
     if (!s->dcache.enabled || !cs) {
         return;
     }
+    /*
+     * The retirement is per boot, not per machine.  Whatever wrote the flags
+     * (a four-CPU guest retiring the model, or MT7621_DCNOOP) applies to the
+     * guest that was running; the next guest starts from the env baseline
+     * again, because a warm reset after a watchdog bark lands in the
+     * bootloader, which only gets through Dl=4 with the model in place.
+     */
+    dcache_smp_retired = false;
+    dcache_noop = dcache_noop_baseline;
     dl = (cpu_env(cs)->CP0_Config1 >> 10) & 7;
     line = 1u << (dl + 1);
     if (line < 4 || line > MT7621_DCACHE_MAXLINE) {
@@ -553,7 +570,8 @@ void mt7621_dcache_init(MT7621State *s, uint64_t ram_size)
     dcache_state = s;
     dcache_trace = getenv("MT7621_STALETRACE") != NULL;
     dcache_stale_on = getenv("MT7621_DSTALE") != NULL;
-    dcache_noop = getenv("MT7621_DCNOOP") != NULL;
+    dcache_noop_baseline = getenv("MT7621_DCNOOP") != NULL;
+    dcache_noop = dcache_noop_baseline;
     dcache_fifo = getenv("MT7621_FIFO") != NULL;
 
     s->dcache.ram = memory_region_get_ram_ptr(&s->ram);
